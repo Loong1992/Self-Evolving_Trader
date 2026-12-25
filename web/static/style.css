@@ -450,6 +450,9 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .watch-remove:hover:not(:disabled) { color:#ff8da3; background:#ff5c7a22; }
 .watch-strip :disabled { opacity:.4; cursor:not-allowed; }
 .watch-strip .watch-add { flex:none; justify-content:center; min-width:36px; width:auto; height:36px; font-size:18px; color:var(--accent); }
+.watch-strip .watch-all { flex:none; height:36px; color:var(--accent); }
+.watch-strip.expanded { align-items:flex-start; }
+.watch-strip.expanded .watch-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); max-height:45vh; overflow-y:auto; }
 .watch-add span { font-size:12px; }
 @media (max-width: 720px) { .watch-add span { display:none; } }
 .watch-strip :focus-visible { outline:2px solid var(--accent-2); outline-offset:-3px; }

@@ -573,6 +573,19 @@
       if (confirm(`确定移除 ${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}？\n${risk}移除后将停止监控该市场。`)) changeMarkets(path, 'DELETE');
     } else if (m.id !== activeId && e.target.closest('.watch-pick')) changeMarkets(path + '/select', 'POST');
   };
+  function showAllMarkets(on) {
+    $('marketStrip').classList.toggle('expanded', on);
+    $('marketAll').setAttribute('aria-expanded', String(on));
+    $('marketAll').textContent = on ? '收起' : '全部';
+    $('marketAll').title = on ? '收起为单行' : '展开查看全部监控市场';
+  }
+  $('marketAll').onclick = () => {
+    const on = !$('marketStrip').classList.contains('expanded');
+    localStorage.setItem('showAllMarkets', on ? '1' : '0');
+    showAllMarkets(on);
+    if (!on) $('marketList').querySelector('.active')?.scrollIntoView({block:'nearest', inline:'nearest'});
+  };
+  showAllMarkets(localStorage.getItem('showAllMarkets') === '1');
   $('marketList').addEventListener('wheel', e => {
     const list = e.currentTarget;
     if (e.ctrlKey || e.deltaX || list.scrollWidth <= list.clientWidth) return;

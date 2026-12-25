@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=22" />
+  <link rel="stylesheet" href="/static/style.css?v=24" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -96,6 +96,7 @@
     <section class="watch-strip" id="marketStrip" aria-label="同时监控" hidden>
       <div class="watch-label">同时监控<span id="marketCount" class="mono">—</span></div>
       <div class="watch-list" id="marketList"></div>
+      <button type="button" class="icon-btn watch-all" id="marketAll" aria-controls="marketList" aria-expanded="false" title="展开查看全部监控市场">全部</button>
       <button type="button" class="icon-btn watch-add" id="marketAdd" aria-haspopup="dialog" aria-label="批量添加市场" title="批量添加市场">＋<span>批量添加</span></button>
     </section>
 
@@ -254,6 +255,6 @@
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=62"></script>
+  <script src="/static/app.js?v=66"></script>
 </body>
 </html>
