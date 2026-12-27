@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from . import config as C
 from .engine import Episode
+from .prompt import round_price
 
 _csv_lock = threading.Lock()
 
@@ -59,9 +60,9 @@ def append_csv(ep: Episode, extra_meta: dict | None = None):
         "real_time_readable": dt.datetime.fromtimestamp(
             ep.real_time_start, tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M") if ep.real_time_start else "",
         "cycle": ep.cycle,
-        "upper": round(ep.upper, 3),
-        "lower": round(ep.lower, 3),
-        "atr": round(ep.atr, 3),
+        "upper": round_price(ep.upper),
+        "lower": round_price(ep.lower),
+        "atr": round_price(ep.atr),
         "outcome": ep.outcome,
         "result_R": "" if ep.result_R is None else round(ep.result_R, 4),
         "n_steps": len(ep.steps),

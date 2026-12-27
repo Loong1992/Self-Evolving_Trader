@@ -1,6 +1,8 @@
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import Mock
 import pandas as pd
-from sim import cards as K
+from sim import ai_decider, cards as K
 from sim.card_features import features, similarity
 from sim.environment_stats import environment_stats
 
@@ -91,3 +93,39 @@ def test_raw_episode_stats_deduplicate_and_use_filled_entry():
     assert all(row['count'] == 2 and row['win_rate'] == .5 and row['mean_R'] == .45 for row in stats)
     assert ('profile.location', 'above_vah') in {(r['dimension'], r['value']) for r in stats}
     assert ('options.rr25', 'negative') in {(r['dimension'], r['value']) for r in stats}
+
+
+def _entry_card(card_id, cycle, r):
+    return {'card_id': card_id, 'cycle': cycle, 'reason': card_id,
+            'meta': {'real_time_start': 1000, 'end_time': 2000}, 'result': {'outcome': '止损', 'R': r},
+            'decision': {'action': 'place_stop', 'side': 'sell', 'entry': 1, 'sl': 2, 'tp1': .5, 'tp2': .4}}
+
+
+def _decide(monkeypatch, last_cycle, position):
+    ai = ai_decider.AIDecider(card_provider=K.make_provider(), around_time=3000)
+    ai.last_cycle = last_cycle
+    monkeypatch.setattr(ai_decider.P, 'state_to_text', lambda s: '')
+    monkeypatch.setattr(ai_decider.P, 'build_decide_prompt', lambda ctx, state, cycle, cards, **kw: ('', cards))
+    ai._chat = Mock(return_value=('{"action":"hold"}', {}))
+    ai.decide(pd.DataFrame([{'time': 0, 'atr': 1}]), SimpleNamespace(position=position))
+    return ai.last_trace['cards_text']
+
+
+def test_entry_lesson_is_visible_before_label_flips(monkeypatch, tmp_path):
+    """震荡改判下跌通道的那一根，上一根周期还是震荡；此时必须看得到同类开仓的亏损，否则会重复犯错。"""
+    monkeypatch.setattr(K.C, 'CARDS_DIR', tmp_path)
+    K.save_cards([_entry_card('追空亏损', '下跌通道', -1), _entry_card('震荡旧例', CYCLE, -1)])
+    flat = _decide(monkeypatch, CYCLE, None)
+    assert '追空亏损' in flat and '震荡旧例' in flat
+    # 持仓管理不受影响，仍只看当前周期。
+    held = _decide(monkeypatch, CYCLE, object())
+    assert '追空亏损' not in held and '震荡旧例' in held
+
+
+def test_multiple_cycles_share_one_card_limit(monkeypatch, tmp_path):
+    """多取几个周期不能让提示词（和模型费用）成倍变大。"""
+    monkeypatch.setattr(K.C, 'CARDS_DIR', tmp_path)
+    monkeypatch.setattr(K.C, 'CARDS_PER_SIDE', 2)
+    K.save_cards([_entry_card(f'{cycle}{i}', cycle, r) for cycle in K.C.CYCLES for i, r in enumerate((1, 1, -1, -1))])
+    picked = K.pick_cards(list(K.C.CYCLES), 3000)
+    assert [c['result']['R'] for c in picked] == [1, 1, -1, -1]

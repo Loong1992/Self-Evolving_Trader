@@ -46,6 +46,7 @@ class BarDecision:
     lower: float = 0.0    # 这一根 AI 重判的下方支撑（0=没给，不更新）
     market_context: dict = field(default_factory=dict)
     flow_effect: str = ""
+    framework: str = "v1"
 
 
 class Decider(Protocol):
@@ -718,7 +719,7 @@ class EpisodeRunner:
             return False
         st = self.state
         before = deepcopy(st)
-        _apply_decision(dec, st)
+        _apply_decision(dec, st, float(bar['close']))
         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
         self._update_zone(dec, bar)
         trace = getattr(self.decider, "last_trace", None)
@@ -802,17 +803,24 @@ def _rezone(df, decider, j, prev_atr):
     return new_plan, upper_band, lower_band, new_atr
 
 
-def _apply_decision(dec: BarDecision, state: EpisodeState):
+def _apply_decision(dec: BarDecision, state: EpisodeState, price: float | None = None):
     from . import rules
     a = dec.action
     if a in ("place_stop", "place_limit") and state.position is None:
         try:
-            sl, tp1, tp2 = rules.enforce(dec.side, dec.entry, dec.sl, dec.tp1, dec.tp2)
+            sl, tp1, tp2 = rules.enforce(dec.side, dec.entry, dec.sl, dec.tp1, dec.tp2,
+                                          lock_rr=dec.framework != "v2")
         except rules.RuleError:
             return  # 非法下单 -> 当作不动
         dec.sl, dec.tp1, dec.tp2 = sl, tp1, tp2  # 回写，便于落盘记录修正后的值
         kind = "stop" if a == "place_stop" else "limit"
-        state.pending = Order(kind, dec.side, dec.entry, sl, tp1, tp2)
+        order = Order(kind, dec.side, dec.entry, sl, tp1, tp2)
+        # 突破价已被现价越过：交易所会拒单；若按挂单价成交等于凭空得到更优价格。
+        if kind == "stop" and price is not None and (
+                price >= dec.entry if _entry_triggers_up(order) else price <= dec.entry):
+            dec.reason = f"突破单触发价 {dec.entry:g} 已被现价 {price:g} 越过，拒单。" + dec.reason
+            return
+        state.pending = order
     elif a in ("place_stop", "place_limit") and state.position is not None:
         p = state.position
         if dec.side not in ("buy", "sell") or dec.side == p.side:

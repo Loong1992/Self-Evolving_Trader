@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 from . import config as C, data as D, llm
 from .card_features import features, similarity
-from .prompt import delta_cvd_series, fmt_signed_vol, fmt_vol
+from .prompt import delta_cvd_series, fmt_price, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
 
@@ -43,9 +43,9 @@ def _bars_text(df: pd.DataFrame) -> str:
     deltas, cvds = delta_cvd_series(df)
     has_flow = deltas is not None and cvds is not None
     for k, (_, r) in enumerate(df.iterrows()):
-        row = f"{r['open']:.2f},{r['high']:.2f},{r['low']:.2f},{r['close']:.2f}"
+        row = f"{fmt_price(r['open'])},{fmt_price(r['high'])},{fmt_price(r['low'])},{fmt_price(r['close'])}"
         if has_ema:
-            row += f",{r['ema20']:.2f}" if pd.notna(r["ema20"]) else ",-"
+            row += f",{fmt_price(r['ema20'])}" if pd.notna(r["ema20"]) else ",-"
         if has_vol:
             row += f",{fmt_vol(r['tick_volume'])}"
         if has_flow:
@@ -99,7 +99,7 @@ def structure_text(seg: pd.DataFrame, n_total: int) -> str:
     hi_i = max(range(len(h)), key=lambda i: h[i])
     lo_i = min(range(len(l)), key=lambda i: l[i])
     net = (c[-1] - c[0]) / atr
-    line1 = (f"前{len(seg)}根: 高{h[hi_i]:.2f}({lab(hi_i)}) 低{l[lo_i]:.2f}({lab(lo_i)}) "
+    line1 = (f"前{len(seg)}根: 高{fmt_price(h[hi_i])}({lab(hi_i)}) 低{fmt_price(l[lo_i])}({lab(lo_i)}) "
              f"净{'涨' if net >= 0 else '跌'}{abs(net):.1f}ATR")
     if "ema20" in seg.columns:
         e = seg["ema20"].astype(float)
@@ -112,7 +112,7 @@ def structure_text(seg: pd.DataFrame, n_total: int) -> str:
     lines = [line1]
     pv = _pivots(h, l, C.CARD_PIVOT_ATR * atr)[-C.CARD_PIVOT_MAX:]
     if pv:
-        lines.append("摆动: " + " ".join(f"{lab(i)}{'高' if t == 'H' else '低'}{p:.2f}" for i, t, p in pv))
+        lines.append("摆动: " + " ".join(f"{lab(i)}{'高' if t == 'H' else '低'}{fmt_price(p)}" for i, t, p in pv))
     if "tick_volume" in seg.columns:
         v = seg["tick_volume"].astype(float).fillna(0).tolist()
         mean = sum(v) / len(v) if v else 0
@@ -138,7 +138,7 @@ def _zone_text(step: dict, ep: dict, atr: float) -> tuple[dict, str]:
     rel = lambda p: ("" if close is None or atr <= 0 else
                      f"(收盘{'上方' if p >= close else '下方'}{abs(p - close) / atr:.1f}ATR)")
     return ({"upper": up, "lower": lo},
-            f"阻力 {up:.2f}{rel(up)} 支撑 {lo:.2f}{rel(lo)}")
+            f"阻力 {fmt_price(up)}{rel(up)} 支撑 {fmt_price(lo)}{rel(lo)}")
 
 
 def _after_text(steps: list, idx: int, j: int, ep: dict) -> str:
@@ -466,13 +466,14 @@ def _overlaps(card: dict, around_time: int | None) -> bool:
     return abs(ct - around_time) <= C.OVERLAP_EXCLUDE_DAYS * _DAY
 
 
-def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
-    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。"""
+def pick_cards(cycle: str | list[str], around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
+    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。
+    cycle 可给多个周期：合并后一起排序，盈亏限额仍按总数算，不随周期数翻倍。"""
     context = market_context or {}
     query = features(context)
     pool = []
     with _cards_lock:
-        cards = load_cards(cycle)
+        cards = [c for name in ([cycle] if isinstance(cycle, str) else cycle) for c in load_cards(name)]
     for c in cards:
         meta = c['meta']
         start = meta.get('real_time_start', 0)
@@ -497,7 +498,7 @@ def _indent(s: str) -> str:
     return "\n".join("  " + x for x in s.splitlines())
 
 
-def pick_cards_text(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> str:
+def pick_cards_text(cycle: str | list[str], around_time: int | None = None, market_context: dict | None = None) -> str:
     chosen = pick_cards(cycle, around_time, market_context)
     if not chosen:
         return ""

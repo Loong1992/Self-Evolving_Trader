@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 import httpx
 
-from . import request_policy, free_pool, _channels
+from . import claude_code, request_policy, free_pool, _channels
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,8 @@ def _base() -> str:
 
 
 def _model() -> str:
+    if _base() == claude_code.BASE:
+        return OVERRIDE_MODEL or claude_code.DEFAULT_MODEL
     default = _LEGACY_MODEL if _base().rstrip("/") == _LEGACY_BASE.rstrip("/") else MODEL
     return OVERRIDE_MODEL or default
 
@@ -203,6 +205,8 @@ def chat(system: str, user: str, max_tokens: int | None = 2048,
          retries: int = 3, *, diagnostics: dict | None = None,
          candidate_parser=None) -> tuple[str, dict]:
     """发一次对话，返回 (正文文本, usage)。失败按状态码重试。"""
+    if _base() == claude_code.BASE:
+        return claude_code.run(system, user, _model(), reasoning_effort, diagnostics=diagnostics)
     payload = {
         "model": _model(),
         "messages": [
@@ -286,6 +290,8 @@ def chat_stream(system: str, user: str, max_tokens: int | None = 2048,
     正文只取 content（思考只用于展示）。失败抛异常由上层兜底。"""
     import json as _json
     sink = on_piece or STREAM_SINK
+    if _base() == claude_code.BASE:
+        return claude_code.run(system, user, _model(), reasoning_effort, sink, diagnostics)
     payload = {
         "model": _model(),
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],

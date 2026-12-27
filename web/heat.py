@@ -23,13 +23,15 @@ from pathlib import Path
 
 from . import binance_feed as F
 from microstructure.profile import VP_HOURS, _fl, nice_bin, dynamic_profile, vp_calc
-from sim.prompt import fmt_vol
+from sim.prompt import fmt_price, fmt_vol
 
 CACHE_FILE = Path(__file__).resolve().parent / ".heat_cache.jsonl"   # 挂单分钟桶存盘（已 gitignore）
 
 DEPTH_SEC = 10            # 取挂单快照的间隔（秒）
 KLINE_SEC = 30            # 刷新 1 分钟 K 线的间隔（秒）
 HEAT_KEEP_H = 48          # 热力图保留多少小时
+FULL_DEPTH_SEC = 3600     # 最近这么久的挂单全量保留；给 AI 的挂单墙要看 40 分钟，不能比它短
+NEAR_PCT = 0.05           # 更早的、以及发给页面的，只留当时现价上下 5%
 WALL_WINDOW_SEC = 300     # 给 AI 的挂单墙：取最近几秒的平均
 
 
@@ -48,6 +50,21 @@ def _rng(i: int, b: float, d: int) -> str:
     return f"{i * b:.{d}f}-{(i + 1) * b:.{d}f}"
 
 
+def _near(row: dict[int, list]) -> dict[int, list]:
+    """一个分钟桶只留当时现价（买一卖一中间）上下 NEAR_PCT 的格子。"""
+    bid = max((i for i, v in row.items() if v[0] > 0), default=None)
+    ask = min((i for i, v in row.items() if v[1] > 0), default=None)
+    if bid is None or ask is None:
+        return row
+    mid = (bid + ask) / 2
+    lo, hi = mid * (1 - NEAR_PCT), mid * (1 + NEAR_PCT)
+    return {i: v for i, v in row.items() if lo <= i <= hi}
+
+
+def _row(cells: list) -> dict[int, list]:
+    return {int(i): [float(bq), float(aq), int(c)] for i, bq, aq, c in cells}
+
+
 
 # ---------------- 数据源 ----------------
 
@@ -61,6 +78,7 @@ class HeatFeed:
         self.cache_path = cache_path          # None = 不存盘（测试用）
         self._file_lock = threading.Lock()
         self._persisted: set[int] = set()     # 已经写进文件的分钟
+        self._trimmed: set[int] = set()       # 已经只剩现价附近格子的分钟
         self.symbol = ""
         self.bin = 1.0
         self.gen = 0
@@ -122,6 +140,7 @@ class HeatFeed:
             self._need_backfill = True
             self._vp_cache = {}
             self._persisted = set()
+            self._trimmed = set()
             self.error = ""
         try:
             self._load_cache(symbol)
@@ -134,6 +153,7 @@ class HeatFeed:
         if p is None or not p.exists():
             return
         cut = time.time() - HEAT_KEEP_H * 3600
+        full = time.time() - FULL_DEPTH_SEC
         now_min = int(time.time() // 60) * 60
         recs = []
         with self._file_lock:
@@ -144,6 +164,8 @@ class HeatFeed:
                     except ValueError:
                         continue
                     if d.get("s") == symbol and cut <= d.get("m", 0) < now_min:
+                        row = _row(d["c"])
+                        d["c"] = _near(row) if d["m"] < full else row
                         recs.append(d)
         if not recs:
             return
@@ -158,8 +180,10 @@ class HeatFeed:
                 m = int(d["m"])
                 if m in self.minutes:
                     continue
-                self.minutes[m] = {int(i): [float(bq), float(aq), int(c)] for i, bq, aq, c in d["c"]}
+                self.minutes[m] = d["c"]
                 self._persisted.add(m)
+                if m < full:
+                    self._trimmed.add(m)
 
     def _persist_new(self):
         """把已经走完的分钟桶追加写进文件（当前这一分钟还在攒，先不写）。"""
@@ -184,20 +208,29 @@ class HeatFeed:
                 self._persisted.update(m for m, _ in todo)
 
     def _compact_cache(self):
-        """去掉文件里太老的行，免得文件一直变大。"""
+        """去掉文件里太老的行，较早的行只留现价附近，免得文件一直变大。"""
         p = self.cache_path
         if p is None or not p.exists():
             return
         cut = time.time() - HEAT_KEEP_H * 3600
+        full = time.time() - FULL_DEPTH_SEC
         with self._file_lock:
             keep = []
             with p.open(encoding="utf-8") as f:
                 for line in f:
                     try:
-                        if json.loads(line).get("m", 0) >= cut:
-                            keep.append(line)
+                        d = json.loads(line)
                     except ValueError:
                         continue
+                    m = d.get("m", 0)
+                    if m < cut:
+                        continue
+                    if m < full:
+                        near = _near(_row(d["c"]))
+                        if len(near) < len(d["c"]):
+                            d["c"] = [[i, *v] for i, v in near.items()]
+                            line = json.dumps(d, separators=(",", ":")) + "\n"
+                    keep.append(line)
             tmp = p.with_suffix(".tmp")
             tmp.write_text("".join(keep), encoding="utf-8")
             os.replace(tmp, p)
@@ -307,9 +340,14 @@ class HeatFeed:
 
     def _prune(self):
         cut = time.time() - HEAT_KEEP_H * 3600
+        full = time.time() - FULL_DEPTH_SEC
         with self.lock:
             for m in [m for m in self.minutes if m < cut]:
                 del self.minutes[m]
+                self._trimmed.discard(m)
+            for m in [m for m in self.minutes if m < full and m not in self._trimmed]:
+                self.minutes[m] = _near(self.minutes[m])
+                self._trimmed.add(m)
 
     # ---- 挂单快照入库 ----
     def _ingest_depth(self, d: dict, now: float, gen: int):
@@ -357,6 +395,8 @@ class HeatFeed:
                 cs = m // col_sec * col_sec
                 if cs < since:
                     continue
+                if m not in self._trimmed:
+                    row = _near(row)
                 tgt = agg.setdefault(cs, {})
                 for i, (bq, aq, c) in row.items():
                     t = tgt.get(i)
@@ -556,7 +596,7 @@ class HeatFeed:
         dn = sum(v for i, v in rows if (i + 0.5) * vb < price)
         s = (f"成交量分布(近{vp['hours']}小时，每格{vb:g}，按1分钟K线估算)："
              f"POC {poc:.{d}f}；价值区(70%成交量) {val:.{d}f}-{vah:.{d}f}；"
-             f"现价{price:.2f}{where}，距POC {price - poc:+.2f}")
+             f"现价{fmt_price(price)}{where}，距POC {'+' if price >= poc else ''}{fmt_price(price - poc)}")
         if up + dn > 0:
             s += f"；现价上方成交量占{up / (up + dn) * 100:.0f}%、下方占{dn / (up + dn) * 100:.0f}%"
         lines = [s]

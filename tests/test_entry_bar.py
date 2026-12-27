@@ -23,7 +23,9 @@ class EntryBarTests(unittest.TestCase):
                 self.calls += 1
                 return E.BarDecision(f"place_{kind}", side, 100, sl, tp1, tp2)
 
-        bars = [(99, 100, 98, 99), (99, 100, 98, 99), fill_bar]
+        # 突破空单 100 必须挂在现价下方，否则交易所会拒单。
+        before = (101, 102, 100, 101) if (kind, side) == ("stop", "sell") else (99, 100, 98, 99)
+        bars = [before, before, fill_bar]
         if followup is not None:
             bars.append(followup)
         df = pd.DataFrame(bars, columns=["open", "high", "low", "close"])
