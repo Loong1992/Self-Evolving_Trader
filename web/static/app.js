@@ -1093,6 +1093,55 @@
     $("summaryText").textContent = t;
   }
 
+  /* ---------------- 战绩汇总 ---------------- */
+  const statR = v => v == null ? "-" : `<span class="${v > 0 ? "c-tp" : v < 0 ? "c-sl" : ""}">${v > 0 ? "+" : ""}${v.toFixed(2)}R</span>`;
+  const statN = v => v == null ? "-" : v.toFixed(2);
+  const statPct = v => v == null ? "-" : `${(v * 100).toFixed(1)}%`;
+  const methodNames = { v1: "当前方案", kk: "Ki Keat 方案" };
+  function renderStats(d) {
+    const o = d.overall;
+    const failed = d.failed ? `<p class="c-sl">有 ${d.failed} 个存档读取失败，未计入统计。</p>` : "";
+    if (!o.count) return `${failed}<p>还没有已平仓的交易${d.unfilled ? `（${d.unfilled} 局未成交）` : ""}。</p>`;
+    const tile = (name, value, note) => `<div><span>${name}</span><b>${value}</b><small>${note}</small></div>`;
+    const table = (title, first, rows, name) => `<table><caption>${title}</caption><thead><tr><th scope="col">${first}</th>
+      <th scope="col">笔数</th><th scope="col">胜率</th><th scope="col">盈亏比</th><th scope="col">平均</th><th scope="col">合计</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><th scope="row">${esc(name(r))}</th><td>${r.count}</td><td>${statPct(r.win_rate)}</td>
+      <td>${statN(r.payoff)}</td><td>${statR(r.avg_R)}</td><td>${statR(r.total_R)}</td></tr>`).join("")}</tbody></table>`;
+    const day = t => { const x = new Date(t * 1000); return `${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${hm(t)}`; };
+    return `${failed}<div class="stats-grid">
+        ${tile("胜率", statPct(o.win_rate), `${o.wins} 盈 / ${o.losses} 亏`)}
+        ${tile("盈亏比", statN(o.payoff), "平均盈利 ÷ 平均亏损")}
+        ${tile("合计", statR(o.total_R), `共 ${o.count} 笔`)}
+        ${tile("平均每笔", statR(o.avg_R), "期望值")}
+        ${tile("盈利因子", statN(o.profit_factor), "总盈利 ÷ 总亏损")}
+        ${tile("计划盈亏比", statN(o.plan_rr), "入场时的目标 ÷ 风险")}
+        ${tile("平均盈利 / 亏损", `${statR(o.avg_win)} / ${statR(o.avg_loss)}`, `最好 ${statR(o.best)} · 最差 ${statR(o.worst)}`)}
+        ${tile("最大回撤", `${o.max_drawdown.toFixed(2)}R`, "累计 R 从高点回落")}
+      </div>
+      <p class="assist-dialog-note">R = 入场时承担的风险，亏满止损约为 -1R。已扣除费用，只统计已平仓的模拟交易；另有 ${d.unfilled} 局未成交。${o.count < 30 ? "样本不足 30 笔，结果仅供参考。" : ""}</p>
+      <div class="cards-summary">
+        ${table("按方案", "方案", d.methods, r => methodNames[r.method] || r.method)}
+        ${table("按市场", "市场", d.markets, r => `${r.symbol} ${r.interval} · ${sourceNames[r.source] || r.source}`)}
+        <table><caption>交易明细（新的在前）</caption><thead><tr><th scope="col">平仓 K 线</th><th scope="col">市场</th>
+          <th scope="col">方案</th><th scope="col">方向</th><th scope="col">结果</th><th scope="col">R</th></tr></thead>
+          <tbody>${d.trades.map(t => `<tr><th scope="row">${day(t.t)}</th><td>${esc(t.symbol)} ${esc(t.interval)}</td>
+          <td>${esc(methodNames[t.method] || t.method)}</td><td>${t.side === "buy" ? "多" : t.side === "sell" ? "空" : "-"}</td>
+          <td>${esc(t.outcome)}</td><td>${statR(t.R)}</td></tr>`).join("")}</tbody></table>
+      </div>`;
+  }
+  $("statsBtn").onclick = async () => {
+    const body = $("statsBody");
+    body.textContent = "正在统计…";
+    $("statsDialog").showModal();
+    try {
+      const res = await fetch("/api/trade-summary", { cache: "no-store" });
+      if (!res.ok) throw new Error(res.status);
+      body.innerHTML = renderStats(await res.json());
+    } catch {
+      body.textContent = "读取战绩失败，请关闭后重试。";
+    }
+  };
+
   /* ---------------- 设置页 ---------------- */
   let cfgLoaded = false, CFG = {};
   function bindCardSummary() {

@@ -20,6 +20,7 @@ from sim import config as C
 from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
+from web.trade_summary import trade_summary
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -144,6 +145,11 @@ def api_experience_cards(source: str = "backtest", cycle: str = CYCLES[0], page:
     if source not in ("backtest", "live") or cycle not in CYCLES:
         return JSONResponse({"error": "无效的经验卡来源或市场周期"}, status_code=400)
     return JSONResponse(browse_cards(source, cycle, page), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/trade-summary")
+def api_trade_summary():
+    return JSONResponse(trade_summary(), headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/feishu/test")

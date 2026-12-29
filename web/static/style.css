@@ -415,6 +415,14 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .cards-summary caption { text-align: left; margin: 0 0 6px; }
 .cards-summary th, .cards-summary td { padding: 6px 5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .cards-summary th:first-child { text-align: left; font-weight: 500; }
+.stats-btn { height: 34px; font-size: 12px; white-space: nowrap; }
+.stats-dialog { width: min(760px, calc(100vw - 32px)); scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.stats-grid div { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; }
+.stats-grid div > span, .stats-grid small { display: block; font-size: 11px; color: var(--muted); }
+.stats-grid b { display: block; margin: 4px 0; font: 700 15px var(--mono); white-space: nowrap; }
+.stats-dialog table { margin-bottom: 16px; }
+.stats-dialog td { color: var(--text); }
 .stepper { display: inline-flex; align-items: center; gap: 8px; }
 .stepper button { width: 26px; height: 26px; border-radius: 7px; cursor: pointer; font: 700 15px var(--mono); color: var(--accent); border: 1px solid rgba(94,234,212,.3); background: linear-gradient(180deg, rgba(94,234,212,.1), rgba(94,234,212,.02)); transition: background .15s, border-color .15s; }
 .stepper button:hover { background: rgba(94,234,212,.2); border-color: rgba(94,234,212,.6); }
