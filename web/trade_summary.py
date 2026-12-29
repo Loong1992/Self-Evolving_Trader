@@ -76,4 +76,6 @@ def trade_summary() -> dict:
             rows.append(cached[1])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             failed += 1
-    return dict(summarize(rows), failed=failed)
+    # 每个方案一份完整报告，供页面按标签切换；没有任何一局的方案不出现
+    by_method = {m: summarize([r for r in rows if r['method'] == m]) for m in sorted({r['method'] for r in rows})}
+    return dict(summarize(rows), failed=failed, by_method=by_method)

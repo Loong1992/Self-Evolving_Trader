@@ -62,3 +62,18 @@ def test_broken_files_are_reported_and_changed_files_reread(tmp_path, monkeypatc
     assert data['overall']['count'] == 1 and data['failed'] == 1
     good.write_text(json.dumps(ep('live_m1_0001', -1.25)), encoding='utf-8')
     assert TS.trade_summary()['overall']['total_R'] == -1.25
+
+
+def test_each_method_report_counts_only_its_own_rounds(tmp_path, monkeypatch):
+    # 合并曲线 +2,-1,+1,-1 回撤 1R；kk 自己连亏两笔是 2R，混算会掩盖它的风险
+    monkeypatch.setattr(live, 'LIVE_EP_DIR', tmp_path)
+    monkeypatch.setattr(TS, '_cache', {})
+    eps = [ep('a', 2., 1), ep('b', -1., 2, framework='kk'), ep('c', 1., 3), ep('d', -1., 4, framework='kk'),
+           ep('e', None, framework='kk')]
+    for e in eps:
+        (tmp_path / f"live_{e['episode_id']}.json").write_text(json.dumps(e), encoding='utf-8')
+    data = TS.trade_summary()
+    kk, v1 = data['by_method']['kk'], data['by_method']['v1']
+    assert data['overall']['max_drawdown'] == 1 and kk['overall']['max_drawdown'] == 2
+    assert (kk['unfilled'], v1['unfilled'], data['unfilled']) == (1, 0, 1)
+    assert [t['id'] for t in kk['trades']] == ['d', 'b'] and v1['overall']['total_R'] == 3
