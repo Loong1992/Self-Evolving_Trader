@@ -1160,9 +1160,10 @@
   const statN = v => v == null ? "-" : v.toFixed(2);
   const statPct = v => v == null ? "-" : `${(v * 100).toFixed(1)}%`;
   const methodNames = { v1: "当前方案", kk: "Ki Keat 方案" };
-  function renderStats(d) {
+  let statsData = null;
+  function renderStats(d, method, failedCount) {
     const o = d.overall;
-    const failed = d.failed ? `<p class="c-sl">有 ${d.failed} 个存档读取失败，未计入统计。</p>` : "";
+    const failed = failedCount ? `<p class="c-sl">有 ${failedCount} 个存档读取失败，未计入统计。</p>` : "";
     if (!o.count) return `${failed}<p>还没有已平仓的交易${d.unfilled ? `（${d.unfilled} 局未成交）` : ""}。</p>`;
     const tile = (name, value, note) => `<div><span>${name}</span><b>${value}</b><small>${note}</small></div>`;
     const table = (title, first, rows, name) => `<table><caption>${title}</caption><thead><tr><th scope="col">${first}</th>
@@ -1182,7 +1183,7 @@
       </div>
       <p class="assist-dialog-note">R = 入场时承担的风险，亏满止损约为 -1R。已扣除费用，只统计已平仓的模拟交易；另有 ${d.unfilled} 局未成交。${o.count < 30 ? "样本不足 30 笔，结果仅供参考。" : ""}</p>
       <div class="cards-summary">
-        ${table("按方案", "方案", d.methods, r => methodNames[r.method] || r.method)}
+        ${method ? "" : table("按方案", "方案", d.methods, r => methodNames[r.method] || r.method)}
         ${table("按市场", "市场", d.markets, r => `${r.symbol} ${r.interval} · ${sourceNames[r.source] || r.source}`)}
         <table><caption>交易明细（新的在前）</caption><thead><tr><th scope="col">平仓 K 线</th><th scope="col">市场</th>
           <th scope="col">方案</th><th scope="col">方向</th><th scope="col">结果</th><th scope="col">R</th></tr></thead>
@@ -1191,14 +1192,34 @@
           <td>${esc(t.outcome)}</td><td>${statR(t.R)}</td></tr>`).join("")}</tbody></table>
       </div>`;
   }
+  function showStats(method) {
+    const tabs = ["", ...Object.keys(statsData.by_method).sort((a, b) => (b === "v1") - (a === "v1"))];
+    $("statsTabs").hidden = tabs.length < 2;
+    $("statsTabs").innerHTML = tabs.map(m => `<button type="button" role="tab" aria-controls="statsBody" data-method="${esc(m)}"
+      aria-selected="${m === method}" tabindex="${m === method ? 0 : -1}">${esc(m ? methodNames[m] || m : "全部")}</button>`).join("");
+    $("statsBody").innerHTML = renderStats(method ? statsData.by_method[method] : statsData, method, statsData.failed);
+  }
+  $("statsTabs").onclick = e => {
+    const b = e.target.closest("[role=tab]"); if (!b) return;
+    showStats(b.dataset.method);
+    $("statsTabs").querySelector("[aria-selected=true]").focus();
+  };
+  $("statsTabs").onkeydown = e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!step) return;
+    e.preventDefault();
+    const tabs = [...$("statsTabs").children];
+    tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length].click();
+  };
   $("statsBtn").onclick = async () => {
     const body = $("statsBody");
+    $("statsTabs").hidden = true;
     body.textContent = "正在统计…";
     $("statsDialog").showModal();
     try {
       const res = await fetch("/api/trade-summary", { cache: "no-store" });
       if (!res.ok) throw new Error(res.status);
-      body.innerHTML = renderStats(await res.json());
+      statsData = await res.json();
+      showStats("");
     } catch {
       body.textContent = "读取战绩失败，请关闭后重试。";
     }
