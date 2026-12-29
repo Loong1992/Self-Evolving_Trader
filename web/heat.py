@@ -27,7 +27,7 @@ from sim.prompt import fmt_price, fmt_vol
 
 CACHE_FILE = Path(__file__).resolve().parent / ".heat_cache.jsonl"   # 挂单分钟桶存盘（已 gitignore）
 
-DEPTH_SEC = 10            # 取挂单快照的间隔（秒）
+DEPTH_SEC = 30            # 取挂单快照的间隔（秒）；1000 档一次权重 20，间隔短了会挤占本机其他程序的额度
 KLINE_SEC = 30            # 刷新 1 分钟 K 线的间隔（秒）
 HEAT_KEEP_H = 48          # 热力图保留多少小时
 FULL_DEPTH_SEC = 3600     # 最近这么久的挂单全量保留；给 AI 的挂单墙要看 40 分钟，不能比它短
@@ -260,10 +260,10 @@ class HeatFeed:
                 if stop.is_set():
                     return
                 n += 1
-                if n % 6 == 0:
+                if n % max(1, 60 // DEPTH_SEC) == 0:
                     self._prune()
                     self._persist_new()
-                if n % 2160 == 0:                         # 大约每 6 小时整理一次文件
+                if n % (6 * 3600 // DEPTH_SEC) == 0:                         # 大约每 6 小时整理一次文件
                     self._compact_cache()
             except Exception as e:
                 with self.lock:

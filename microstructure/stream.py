@@ -12,6 +12,7 @@ import time
 import httpx
 
 from .orderbook import OrderBook, OutOfSync
+from .ratelimit import FUTURES, SPOT
 from .profile import from_trades
 
 log = logging.getLogger(__name__)
@@ -98,7 +99,10 @@ class MarketStream:
     def _bootstrap(self):
         url = ('https://api.binance.com/api/v3/depth' if self.spot else
                'https://fapi.binance.com/fapi/v1/depth')
+        gate = SPOT if self.spot else FUTURES
+        gate.check()
         response = httpx.get(url, params={'symbol': self.symbol, 'limit': 1000}, timeout=6)
+        gate.record(response.status_code, response.headers, response.text if response.status_code != 200 else '')
         response.raise_for_status()
         return OrderBook(response.json(), self.spot)
 

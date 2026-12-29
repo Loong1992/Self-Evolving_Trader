@@ -8,6 +8,7 @@ import time
 import httpx
 import pandas as pd
 from sim import data as D
+from microstructure.ratelimit import FUTURES as GATE, Blocked
 
 BASE = "https://fapi.binance.com"
 _TF_SEC = {"15m": 900, "1h": 3600}
@@ -28,10 +29,15 @@ def _get(path: str, params: dict):
     last = None
     for attempt in range(3):
         try:
+            GATE.check()                  # 被限流或封禁期间不发请求，否则封禁会越来越长
+        except Blocked as e:
+            raise FeedError(str(e))
+        try:
             r = _client.get(BASE + path, params=params)
         except httpx.RequestError as e:
             last = type(e).__name__
         else:
+            GATE.record(r.status_code, r.headers, r.text if r.status_code != 200 else '')
             if r.status_code == 200:
                 return r.json()
             last = f"HTTP {r.status_code}: {r.text[:200]}"
@@ -47,9 +53,21 @@ def _get(path: str, params: dict):
 def klines(symbol: str, interval: str, limit: int) -> tuple[pd.DataFrame, dict | None]:
     """返回 (已收盘K线DataFrame, 正在走的那根dict或None)。
     time=开盘UTC秒；保留基础资产成交量、成交额、笔数及主动买入字段。"""
-    raw = _get("/fapi/v1/klines", {"symbol": symbol, "interval": interval,
-                                   "limit": min(limit + 1, 1500)})
-    return decode_klines(raw, limit)
+    return decode_klines(_klines_raw(symbol, interval, min(limit + 1, 1500)), limit)
+
+
+_KLINE_TTL = 4.0   # 同一市场的两套方案各自轮询；这段时间内的相同请求共用一份结果
+_kline_cache: dict[tuple, tuple[float, list]] = {}
+
+
+def _klines_raw(symbol: str, interval: str, limit: int) -> list:
+    key = symbol, interval, limit
+    hit = _kline_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _KLINE_TTL:
+        return hit[1]
+    raw = _get("/fapi/v1/klines", {"symbol": symbol, "interval": interval, "limit": limit})
+    _kline_cache[key] = time.monotonic(), raw
+    return raw
 
 
 def decode_klines(raw: list, limit: int) -> tuple[pd.DataFrame, dict | None]:

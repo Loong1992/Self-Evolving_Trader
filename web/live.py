@@ -39,7 +39,7 @@ LIVE_EP_DIR = ROOT / "episodes_live"
 LIVE_CARDS_DIR = ROOT / "knowledge" / "cards_live"
 BOOT_M15 = 600
 BOOT_H1 = 300
-POLL_SEC = 1.5
+POLL_SEC = 5      # 1 小时 K 线不需要更快；每次轮询都占币安的请求额度
 MAX_CATCHUP = 8          # 较长积压仅补算已有订单，不追发过期信号
 
 

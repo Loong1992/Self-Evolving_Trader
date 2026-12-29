@@ -6,6 +6,7 @@ import os
 import httpx
 
 from microstructure.symbols import SPOT_PRESETS
+from microstructure.ratelimit import SPOT as GATE, Blocked
 from .binance_feed import FeedError, decode_klines
 
 PRESETS = list(SPOT_PRESETS)
@@ -30,6 +31,10 @@ def _get(path: str, params: dict):
     ordered = list(dict.fromkeys(([override] if override else []) +
                                  ([_active_base] if _active_base in bases else []) + list(bases)))
     last = "无可用端点"
+    try:
+        GATE.check()
+    except Blocked as exc:
+        raise FeedError(str(exc))
     for base in ordered:
         try:
             response = _client.get(base + path, params=params)
@@ -45,6 +50,7 @@ def _get(path: str, params: dict):
             _active_base = base
             return data
         last = f"HTTP {response.status_code}"
+        GATE.record(response.status_code, response.headers, response.text)
         if response.status_code in (418, 429):
             raise FeedError(f"币安现货接口限流（{last}）")
         if response.status_code == 400:
