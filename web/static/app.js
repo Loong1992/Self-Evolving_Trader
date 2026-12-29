@@ -586,10 +586,72 @@
       if (confirm(`确定移除 ${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}？\n${risk}移除后将停止监控该市场。`)) changeMarkets(path, 'DELETE');
     } else if (m.id !== activeId && e.target.closest('.watch-pick')) changeMarkets(path + '/select', 'POST');
   };
+  /* 市场卡片转盘：拖动、甩动、滚轮都走 panCards；藏住的宽度够一张卡时首尾相接循环。
+     只挪动真实节点，不克隆，renderMarkets 仍按 data-id 找卡片。 */
+  let panRest = 0, spinFrame = 0, cardDrag = null, swallowClick = false;
+  function panCards(dx) {
+    const list = $('marketList'), max = list.scrollWidth - list.clientWidth;
+    if (max <= 0 || list.children.length < 2) return false;
+    panRest += dx;
+    const whole = Math.trunc(panRest);   // scrollLeft 会取整，零头留到下一帧
+    panRest -= whole;
+    const step = list.children[1].offsetLeft - list.children[0].offsetLeft;
+    let x = list.scrollLeft + whole;
+    const loops = max >= step;
+    while (loops && x > max) { list.append(list.firstElementChild); x -= step; }
+    while (loops && x < 0) { list.prepend(list.lastElementChild); x += step; }
+    list.scrollLeft = x;
+    return loops || (x > 0 && x < max);
+  }
+  function stopSpin() { cancelAnimationFrame(spinFrame); spinFrame = 0; panRest = 0; }
+  function spinCards(speed) {   // speed：px/ms
+    let last = performance.now();
+    const frame = now => {
+      const dt = Math.max(0, now - last); last = now;
+      speed *= Math.exp(-dt / 400);
+      spinFrame = Math.abs(speed) > .03 && panCards(speed * dt) ? requestAnimationFrame(frame) : 0;
+    };
+    spinFrame = requestAnimationFrame(frame);
+  }
+  function endCardDrag(e) {
+    if (!cardDrag || e.pointerId !== cardDrag.id) return;
+    const { moved, speed, at } = cardDrag;
+    cardDrag = null;
+    $('marketList').classList.remove('dragging');
+    if (moved && e.type === 'pointerup' && e.timeStamp - at < 80 && !matchMedia('(prefers-reduced-motion: reduce)').matches) spinCards(speed);
+  }
+  $('marketList').addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    swallowClick = spinFrame !== 0;   // 按住转动中的卡片只是刹停，不算选中
+    stopSpin();
+    cardDrag = { id: e.pointerId, x: e.clientX, at: e.timeStamp, speed: 0, moved: false };
+  });
+  $('marketList').addEventListener('pointermove', e => {
+    if (!cardDrag || e.pointerId !== cardDrag.id) return;
+    if (!e.buttons) { endCardDrag(e); return; }
+    const list = e.currentTarget, dx = cardDrag.x - e.clientX;
+    if (!cardDrag.moved) {
+      if (Math.abs(dx) < 6 || list.scrollWidth <= list.clientWidth) return;
+      cardDrag.moved = swallowClick = true;
+      list.setPointerCapture(e.pointerId);   // 过了阈值才捕获，否则普通点击会失效
+      list.classList.add('dragging');
+    }
+    const dt = Math.max(1, e.timeStamp - cardDrag.at);
+    cardDrag.speed = cardDrag.speed * .6 + dx / dt * .4;
+    cardDrag.x = e.clientX; cardDrag.at = e.timeStamp;
+    panCards(dx);
+  });
+  $('marketList').addEventListener('pointerup', endCardDrag);
+  $('marketList').addEventListener('pointercancel', endCardDrag);
+  $('marketList').addEventListener('click', e => {
+    if (swallowClick && e.detail) { e.stopPropagation(); e.preventDefault(); }   // detail 为 0 是键盘触发
+    swallowClick = false;
+  }, true);
   $('marketList').addEventListener('wheel', e => {
     const list = e.currentTarget;
-    if (e.ctrlKey || e.deltaX || list.scrollWidth <= list.clientWidth) return;
-    list.scrollLeft += e.deltaY;
+    if (e.ctrlKey || list.scrollWidth <= list.clientWidth) return;
+    stopSpin();
+    panCards(e.deltaX || e.deltaY);
     e.preventDefault();
   }, { passive: false });
 

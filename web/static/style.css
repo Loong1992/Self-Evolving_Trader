@@ -440,7 +440,8 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 .watch-method:not([hidden]) { display:grid; flex:none; gap:3px; }
 .watch-method button { padding:3px 10px; border:1px solid var(--border-strong); border-radius:7px; background:none; color:#9db2c6; font:11px/1.5 var(--font); cursor:pointer; white-space:nowrap; }
 .watch-method button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:rgba(94,234,212,.08); }
-.watch-list { display:flex; flex:1; min-width:0; overflow-x:auto; gap:8px; padding:2px 1px; scrollbar-width:thin; scrollbar-color:var(--border-strong) transparent; }
+.watch-list { display:flex; flex:1; min-width:0; overflow-x:auto; gap:8px; padding:2px 1px; scrollbar-width:none; touch-action:pan-y; user-select:none; }
+.watch-list.dragging, .watch-list.dragging * { cursor:grabbing; }
 .watch-card { position:relative; flex:0 0 190px; border:1px solid var(--border-strong); border-radius:10px; background:var(--panel); }
 .watch-card:hover { border-color:#48748a; }
 .watch-card.active { border-color:var(--accent); box-shadow:inset 0 5px 18px rgba(94,234,212,.08); background:linear-gradient(145deg,#0c282d,#101927); }
