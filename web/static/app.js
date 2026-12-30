@@ -25,7 +25,10 @@
   };
   const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
-  const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
+  // 10 以上两位小数；低价币按有效位多给几位
+  const pdec = v => { const a = Math.abs(v); return a >= 10 || !(a > 0) ? 2 : Math.min(10, 4 - Math.floor(Math.log10(a))); };
+  const px = v => Number(v).toFixed(pdec(v));
+  const fx = (v, d = pdec(v)) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
   const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
   /* ---------------- 图表 ---------------- */
@@ -42,7 +45,7 @@
       crosshair: { mode: LW.CrosshairMode.Normal,
                    vertLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" },
                    horzLine: { color: "rgba(94,234,212,0.35)", labelBackgroundColor: "#0d9488" } },
-      localization: { timeFormatter: t => mdhm(t), priceFormatter: p => p.toFixed(2) },
+      localization: { timeFormatter: t => mdhm(t), priceFormatter: px },
     }, opts));
   }
   const candleOpts = { upColor: C.up, downColor: C.down, borderUpColor: C.up, borderDownColor: C.down,
@@ -104,6 +107,8 @@
       h1cvd.setData([]);
     }
     if (vol) $("h1Title").textContent = hasCvdData ? "成交量 · CVD" : "成交量";
+    const dp = h1bars.length ? pdec(h1bars[h1bars.length - 1].close) : 2;
+    for (const x of [m15c, m15e, h1c, h1e]) x.applyOptions({ priceFormat: { type: "price", precision: dp, minMove: 1 / 10 ** dp } });
     h1c.setData(vol ? [] : h1bars.map(b => ({ time: b.time, open: b.open, high: b.high,
                                               low: b.low, close: b.close })));
     h1e.setData(vol ? [] : h1bars.filter(b => b.ema20 != null).map(b => ({ time: b.time, value: b.ema20 })));
@@ -294,7 +299,7 @@
           octx.strokeStyle = color; octx.globalAlpha = .85; octx.setLineDash([6, 4]); octx.lineWidth = 1.2;
           octx.beginPath(); octx.moveTo(0, yc); octx.lineTo(paneW, yc); octx.stroke(); octx.setLineDash([]);
           octx.globalAlpha = 1;
-          const txt = `${label} ${price.toFixed(2)}`;
+          const txt = `${label} ${px(price)}`;
           const tw = octx.measureText(txt).width;
           octx.fillStyle = "rgba(5,9,16,0.85)";
           octx.fillRect(6, yc - 17, tw + 12, 15);
@@ -353,7 +358,7 @@
     }
     if (t0 === Infinity) return null;
     const nC = Math.round((t1 - t0) / HEAT.colSec) + 1, nR = i1 - i0 + 1;
-    if (nC > 4000 || nR > 1500) return null;
+    if (nC * nR > 6e6) return null;
     const cv = document.createElement("canvas"); cv.width = nC; cv.height = nR;
     const g = cv.getContext("2d"), img = g.createImageData(nC, nR), px = img.data;
     for (const [t, cells] of HEAT.cols) {
@@ -444,7 +449,7 @@
         hctx.strokeStyle = "rgba(251,191,36,0.75)"; hctx.lineWidth = 1; hctx.setLineDash([5, 4]);
         hctx.beginPath(); hctx.moveTo(0, yp); hctx.lineTo(paneW, yp); hctx.stroke(); hctx.setLineDash([]);
         hctx.font = "600 10.5px JetBrains Mono, monospace";
-        const txt = `POC ${vp.poc.toFixed(2)}`, tw = hctx.measureText(txt).width;
+        const txt = `POC ${px(vp.poc)}`, tw = hctx.measureText(txt).width;
         hctx.fillStyle = "rgba(5,9,16,0.85)"; hctx.fillRect(paneW - tw - 14, yp - 8, tw + 10, 15);
         hctx.fillStyle = "#fbbf24"; hctx.fillText(txt, paneW - tw - 9, yp + 3);
       }
@@ -496,6 +501,8 @@
 
   function renderMarkets(data) {
     marketData = data;
+    $('methodSwitch').hidden = !data.methods?.length;
+    for (const b of $('methodSwitch').children) b.setAttribute('aria-pressed', String(b.dataset.method === data.method));
     const list = $('marketList');
     const old = new Map([...list.children].map(el => [el.dataset.id, el]));
     $('marketCount').textContent = `${data.markets.length} / ${data.max_markets}`;
@@ -534,21 +541,22 @@
     const data = await readView('/api/markets');
     if (!data || !Array.isArray(data.markets) || version !== marketVersion || current !== view || mutating) return;
     if (data.active !== activeId) { loadState(); return; }
+    if (marketData && data.method !== marketData.method) resetView(activeId);   // 别的页面切了方案
     renderMarkets(data);
   }
 
-  async function changeMarkets(path, method, body) {
+  async function changeMarkets(path, method, body, url = '/api/markets') {
     if (!activeId || mutating) return;
     mutating = true; marketVersion++;
     $('marketStrip').inert = $('main').inert = $('aiPill').disabled = $('marketForm').inert = true;
     $('marketError').textContent = '';
     try {
-      const res = await fetch('/api/markets' + path, { method, headers: { 'Content-Type': 'application/json' },
+      const res = await fetch(url + path, { method, headers: { 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '市场操作失败');
       if (marketDialog.open) marketDialog.close();
-      if (data.active !== activeId) resetView(data.active);
+      if (data.active !== activeId || (marketData && data.method !== marketData.method)) resetView(data.active);
       renderMarkets(data);
       if (body) toast(`已新增 ${data.added} 个市场，跳过重复 ${data.skipped} 个`);
     } catch (err) {
@@ -562,6 +570,11 @@
     }
   }
 
+  $('methodSwitch').onclick = e => {
+    const b = e.target.closest('button');
+    if (b && b.getAttribute('aria-pressed') !== 'true') changeMarkets('/' + b.dataset.method, 'POST', null, '/api/method');
+  };
+
   $('marketList').onclick = e => {
     const card = e.target.closest('.watch-card');
     const m = card && marketData?.markets.find(item => item.id === card.dataset.id);
@@ -573,6 +586,19 @@
       if (confirm(`确定移除 ${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}？\n${risk}移除后将停止监控该市场。`)) changeMarkets(path, 'DELETE');
     } else if (m.id !== activeId && e.target.closest('.watch-pick')) changeMarkets(path + '/select', 'POST');
   };
+  function showAllMarkets(on) {
+    $('marketStrip').classList.toggle('expanded', on);
+    $('marketAll').setAttribute('aria-expanded', String(on));
+    $('marketAll').textContent = on ? '收起' : '全部';
+    $('marketAll').title = on ? '收起为单行' : '展开查看全部监控市场';
+  }
+  $('marketAll').onclick = () => {
+    const on = !$('marketStrip').classList.contains('expanded');
+    localStorage.setItem('showAllMarkets', on ? '1' : '0');
+    showAllMarkets(on);
+    if (!on) $('marketList').querySelector('.active')?.scrollIntoView({block:'nearest', inline:'nearest'});
+  };
+  showAllMarkets(localStorage.getItem('showAllMarkets') === '1');
   $('marketList').addEventListener('wheel', e => {
     const list = e.currentTarget;
     if (e.ctrlKey || e.deltaX || list.scrollWidth <= list.clientWidth) return;
@@ -669,7 +695,7 @@
     const current = view, s = await readView('/api/state');
     if (!s || view !== current || mutating) return;
     const id = s.multi_market ? s.market_id : null;
-    if (id !== activeId || (S && marketKey(S) !== marketKey(s))) resetView(id);
+    if (id !== activeId || (S && (marketKey(S) !== marketKey(s) || S.method !== s.method))) resetView(id);
     $('marketStrip').hidden = !id;
     if (id && !marketTimer) marketTimer = setInterval(loadMarkets, 2000);
     if (!id && marketTimer) {
@@ -732,8 +758,8 @@
     }
     const mt = s.min_tp1_atr != null ? s.min_tp1_atr : (CFG.min_tp1_atr || 0);
     const am = s.atr_mult != null ? s.atr_mult : (CFG.atr_mult || 0);
-    if (t1) t1.textContent = `当前 ATR≈${atr.toFixed(2)}，${mt}×ATR≈${(mt * atr).toFixed(1)} 点`;
-    if (zn) zn.textContent = `当前区间带宽≈${(2 * am * atr).toFixed(1)} 点`;
+    if (t1) t1.textContent = `当前 ATR≈${px(atr)}，${mt}×ATR≈${px(mt * atr)} 点`;
+    if (zn) zn.textContent = `当前区间带宽≈${px(2 * am * atr)} 点`;
   }
 
   function renderTop(s) {
@@ -742,7 +768,7 @@
     $("hiTf").textContent = s.high_interval ? " · 大周期 " + s.high_interval : "";
     const pe = $("price");
     if (s.price != null) {
-      pe.textContent = Number(s.price).toFixed(2);
+      pe.textContent = px(s.price);
       if (lastPrice !== null && s.price !== lastPrice) {
         pe.classList.remove("up", "down"); void pe.offsetWidth;
         pe.classList.add(s.price > lastPrice ? "up" : "down");
@@ -895,7 +921,7 @@
     for (const [k, label, cls] of nums) {
       const v = partialNum(raw, k);
       if (v === null || (v === 0 && k !== "skip") || (k === "skip" && !v)) continue;
-      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : v.toFixed(2)}</b></span>`);
+      out.push(`<span class="chip"><span>${label}</span><b class="${cls}">${k === "skip" ? v + " 根" : px(v)}</b></span>`);
     }
     return out.join("");
   }
@@ -1020,7 +1046,7 @@
       h = `<div class="card"><div class="card-h"><span class="card-t">ORDER · 挂单中</span>
         <span class="badge ${o.side === "buy" ? "b-buy" : "b-sell"}">${o.kind === "stop" ? "突破单" : "限价单"} · ${o.side === "buy" ? "多" : "空"}</span></div>
         <div class="kv"><div><span>挂单价</span><b class="c-entry">${fx(o.entry)}</b></div>
-        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + dist.toFixed(2)}</b></div>
+        <div><span>距现价</span><b>${dist == null ? "—" : (dist >= 0 ? "+" : "") + px(dist)}</b></div>
         <div><span>止损</span><b class="c-sl">${fx(o.sl)}</b></div>
         <div><span>TP1 / TP2</span><b class="c-tp small">${fx(o.tp1)} / ${fx(o.tp2)}</b></div></div>
         <div class="muted small">每根收盘 AI 可以撤单或改价。</div></div>`;
@@ -1102,31 +1128,7 @@
       }
     };
     $("refreshCards").onclick = load;
-    const supportBtn = $("supportAuthor");
-    if (supportBtn) supportBtn.onclick = showSupportDialog;
     load();
-  }
-
-  function showSupportDialog() {
-    document.getElementById("supportMask")?.remove();
-    const mask = document.createElement("div");
-    mask.id = "supportMask";
-    mask.className = "support-mask";
-    mask.innerHTML = `
-      <div class="support-dialog">
-        <button type="button" class="support-close" aria-label="关闭">×</button>
-        <div class="support-title">支持作者 · 获取完整经验库</div>
-        <div class="support-body">
-          <p>可以联系作者本人 QQ：<b>564020069</b>，也就是群管理员<b>"远程部署-咨询请付费"</b>。</p>
-          <p>赞助 <b class="support-price">66 元</b> 后即可获得作者本人完整经验库：里面有作者从 2000 条经验卡中严选出来的 <b>300 张经验卡</b>（每个市场周期盈利和亏损各 30 张，覆盖了行情的各种情况）。</p>
-          <p>经过多次对照实验后发现，在相同行情下，使用了完整经验库的比没使用经验库的<b>胜率高 11%</b>，且<b>盈亏比更高</b>。</p>
-          <p>实测：自己想跑收集到这么多经验卡的话，Token费用远远不止66元。。。</p>
-        </div>
-      </div>`;
-    document.body.appendChild(mask);
-    const close = () => mask.remove();
-    mask.addEventListener("click", e => { if (e.target === mask) close(); });
-    mask.querySelector(".support-close").onclick = close;
   }
 
   async function loadSettings(config) {
@@ -1189,7 +1191,6 @@
       <div class="card experience-cards"><div class="card-h"><span class="card-t">CARDS · 经验卡库</span>
         <button type="button" class="icon-btn" id="refreshCards">刷新</button></div>
         <div id="cardsSummary" class="cards-summary" role="status">正在读取经验卡…</div>
-        <button type="button" class="support-btn" id="supportAuthor">支持作者 · 获取完整经验库</button>
       </div>
 
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
@@ -1202,11 +1203,10 @@
           <input class="txt w" id="setKey" type="password" autocomplete="off"
                  placeholder="${CFG.model && CFG.model.has_key ? esc(CFG.model.key_mask) + "（留空=不改）" : "填入你的 Key"}"></div>
         <div class="set-row settings-actions" style="flex-wrap:wrap;gap:8px">
-          <button type="button" class="icon-btn" id="openTokenGuide" aria-haspopup="dialog">获取无限分析白嫖Token功能</button>
           <span class="muted small" id="modelMsg" role="status" style="margin-left:auto"></span>
           <button class="icon-btn" id="saveModel">
             <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>保存模型</button></div>
-        <div class="set-hint settings-footer">填写 API 基础地址，不带 /chat/completions；留空使用默认接口。切换地址时请填写对应的 Key。Key 仅保存在本地，保存后下次调用生效。</div></div>
+        <div class="set-hint settings-footer">填写 API 基础地址，不带 /chat/completions；留空使用默认接口。填 claude-code 则使用本机已登录的 Claude Code，无需 Key，模型名填 opus 或 sonnet。切换地址时请填写对应的 Key。Key 仅保存在本地，保存后下次调用生效。</div></div>
 
       <div class="card"><div class="card-h"><span class="card-t">RULES · 规则参数</span></div>
         <div class="settings-item">
@@ -1344,7 +1344,6 @@
     $("setVP").onchange = () => {
       showVP = $("setVP").checked; localStorage.setItem(displayKey("showVP"), showVP ? "1" : "0"); applyHeatToggle();
     };
-    $("openTokenGuide").onclick = () => $("tokenGuideDialog").showModal();
     $("saveModel").onclick = async () => {
       const msg = $("modelMsg"); msg.textContent = "保存中…";
       const r = await postCfg({ model: {

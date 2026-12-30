@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # 同时监控多个市场：仅在这里改为 True 后重启服务。每路都可能产生模型费用。
-MULTI_MARKET_ENABLED = False
+MULTI_MARKET_ENABLED = True
 
 # 数据路径
 M15_PATH = Path(r"D:\MT5_K线数据\XAUUSD_M15.parquet")
@@ -70,6 +70,13 @@ def _load_dates(path):
 TRAIN_END, SAMPLE_START, SAMPLE_END = _load_dates(Path(__file__).with_name('local_dates.json'))
 TEST_START = TRAIN_END
 
+# 决策框架：v1=AI 自报周期决定下单方式；v2=程序先算结构，AI 比较多空后再选；
+# kk=提示词和出场规则同 v1，只多一条：程序算出的大周期结构是硬约束，逆结构的新单不下。
+FRAMEWORK = "v1"
+# 双方案对比：每个监控市场再并行跑一路 kk 模拟（独立开局、独立战绩），页面可切换查看。
+# 第二路同样调用模型，费用约翻倍；改为 False 后重启即只跑 FRAMEWORK 一路。
+DUAL_METHOD_ENABLED = True
+
 # 一局参数
 WARMUP_BARS = 200               # AI 开局先看多少根（给出上下价和周期）
 MAX_BARS = 80                   # 碰到区间后，一局最多走多少根
@@ -112,7 +119,7 @@ CARD_AFTER_MAX = 10             # "之后发生了什么"最多列几步
 
 # 参考价成交后的成本估算，单位 bp = 0.01%；默认零兼容旧记录，按交易品种校准。
 SPREAD_BPS = 0.0       # 全点差，每边扣一半
-SLIPPAGE_BPS = 0.0     # 每边平均执行损耗（所有成交统一估计）
-COMMISSION_BPS = 0.0   # 单边成交额费率
+SLIPPAGE_BPS = 1.0     # 每边平均执行损耗（所有成交统一估计）
+COMMISSION_BPS = 5.0   # 单边成交额费率
 # 同一根 K 线里同时碰到止损和止盈时，用 tick 判断谁先到
 USE_TICK_FOR_SAME_BAR = True

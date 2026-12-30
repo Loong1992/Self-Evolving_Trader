@@ -10,6 +10,20 @@ from . import config as C
 from . import data as D
 
 
+def fmt_price(x) -> str:
+    """价格和点距：10 以上保留两位小数；低价币按有效位给足小数，避免 0.0038 写成 0.00。"""
+    ax = abs(x)
+    if ax >= 10 or not ax > 0:
+        return f"{x:.2f}"
+    return f"{x:.{min(10, 4 - math.floor(math.log10(ax)))}f}"
+
+
+def round_price(x) -> float:
+    """存档用的价格取整，低价币多留几位。"""
+    x = float(x)
+    return round(x, 3 if abs(x) >= 10 else 10)
+
+
 def fmt_vol(v) -> str:
     """自适应格式化成交量：大数取整省 token，小数保留有效位，避免高单价品种小周期被取整成 0。"""
     if pd.isna(v):
@@ -146,13 +160,13 @@ def cvd_pivots_text(df: pd.DataFrame, last_n: int | None = None) -> str:
     lab = lambda idx: idx - (n - 1)
     lines = []
     if len(lows) >= 2:
-        row = " → ".join(f"{lab(i)}低{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
+        row = " → ".join(f"{lab(i)}低{fmt_price(p)}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
         (i1, p1), (i2, p2) = lows[-2], lows[-1]
         if p2 < p1 and cvds[i2] > cvds[i1]:
             row += "（最近两低：价更低而CVD更高）"
         lines.append("近期波段低点：" + row)
     if len(highs) >= 2:
-        row = " → ".join(f"{lab(i)}高{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
+        row = " → ".join(f"{lab(i)}高{fmt_price(p)}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
         (i1, p1), (i2, p2) = highs[-2], highs[-1]
         if p2 > p1 and cvds[i2] < cvds[i1]:
             row += "（最近两高：价更高而CVD更低）"
@@ -209,9 +223,9 @@ def _bars_core(df: pd.DataFrame, last_n: int | None = None, *, include_flow: boo
     base = len(df)
     for k, (_, r) in enumerate(df.iterrows()):
         idx = k - base + 1  # ...-2,-1,0（0=最新一根）
-        row = f"{idx} {r['open']:.2f} {r['high']:.2f} {r['low']:.2f} {r['close']:.2f}"
+        row = f"{idx} {fmt_price(r['open'])} {fmt_price(r['high'])} {fmt_price(r['low'])} {fmt_price(r['close'])}"
         if has_ema and pd.notna(r["ema20"]):
-            row += f" {r['ema20']:.2f}"
+            row += f" {fmt_price(r['ema20'])}"
         elif has_ema:
             row += " -"                      # 前面 K 线不够算 ema20，占位，保证列对齐
         if has_vol:
@@ -228,6 +242,16 @@ def h1_text(m15_close_time: int, *, include_flow: bool = True) -> str:
     if len(h1) == 0:
         return ""
     return _bars_core(h1, include_flow=include_flow)
+
+
+def seed_text(framework: str = "v1") -> str:
+    """v2 把资料当准则用，并去掉"成交量可忽略"：净买卖盘本来就由成交量算出，两种说法互相矛盾。"""
+    text = all_seed()
+    if framework != "v2":
+        return text
+    text = text.replace("【参考资料，不是规则。可以不用。】", "【交易准则。偏离时要在 reason 里说明这次为什么不适用。】")
+    return "\n".join(x for x in text.split("\n")
+                     if not x.startswith(("- 成交量：", "注：学委“楔形/二次突破”")))
 
 
 # ---------- 阶段一：开局 plan ----------
@@ -258,20 +282,32 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 """
 
 
+def _structure_part(high: str, structure: str, framework: str) -> str:
+    text = f"【大周期 {high} 结构（程序按已收盘 K 线计算，是事实；括号内为大周期序号）】\n" + structure
+    if framework == "kk":
+        # kk 只多这一条：大框架由程序定，模型在框架里读盘和操作。
+        text += ("\n开新仓必须顺着这个结构。逆着它、又没有确认突破或假突破依据的单，程序会直接拒绝，"
+                 "改周期标签也没用。没有顺结构的机会就 hold。")
+    return text
+
+
 def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
-                      atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
+                      atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
+                      framework: str = "v1", structure: str = "") -> tuple[str, str]:
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
     system = (PLAN_SYSTEM.replace("H1", high).replace("M15", base)
               .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed())
+              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + seed_text(framework))
     m15_close = int(warmup["time"].iloc[-1]) + C.BASE_TF_SEC
     h1 = h1_text(m15_close, include_flow=include_flow)
     parts = []
     if min_gap > 0:
         # 程序已算好最小点距，直接告诉 AI，省得它自己估 ATR。
-        parts.append(f"【硬性要求】阻力和支撑的距离（阻力 − 支撑）至少 {min_gap:.2f} 点"
-                     f"（当前 ATR≈{atr:.2f}，={C.MIN_TP1_ATR:g} 个 ATR）。"
+        parts.append(f"【硬性要求】阻力和支撑的距离（阻力 − 支撑）至少 {fmt_price(min_gap)} 点"
+                     f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。"
                      f"达不到就别画区间，判铁丝网给 skip 跳过。")
+    if structure:
+        parts.append(_structure_part(high, structure, framework))
     if h1:
         parts.append(f"【大周期 {high}（已收盘，定大方向；0=最新已收盘的K线）】\n" + h1)
     if extra:      # 辅助数据放在最新 K 线之前
@@ -282,6 +318,45 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow))
     return system, "\n\n".join(parts)
+
+
+# ---------- v2：先看结构事实，再比较多空 ----------
+
+V2_PROCESS = """每次空仓决策按这个顺序想，不要先选方向再找理由：
+1. 结构：先读程序算好的【大周期结构】。它是事实，你不能用改周期标签来绕开它；cycle 只是描述。
+   没有收盘跌破前低就没有更低低点，没有收盘升破前高就没有更高高点。第一次刺破多半是假突破；
+   第二、第三次同样要看收盘有没有站住、下一根有没有跟随，不是次数够了就算突破。
+2. 量：之前的大涨或大跌放了多少量，之后的回吐是放量还是缩量，主动买卖盘有没有推动价格走出新高新低。
+   有卖压但价格不创新低，说明有人承接；有买盘但不创新高同理。
+3. 多空各写一份理由：long_case 写做多最好的入场、止损、目标和依据，short_case 写做空的，两边同样认真。
+   p_long / p_short 是各自先到 TP1 而不是先到止损的概率（0 到 1），两者都可以低于 0.5。
+4. 选择：比较两边的 胜率×盈利 − (1−胜率)×亏损。两边都不划算就 hold，hold 是正常结果。
+   逆着大周期结构做，或结构混合时追突破，要有明显更强的理由和更好的盈亏比，不能只凭最近一两根 K 线。
+5. 下单方式：等价格继续走才成立的用 place_stop；在区间边缘或假突破后收回、有明确防守位的可用 place_limit。
+   区间中部两边都没有优势，不做。
+
+"""
+
+
+def _v2(system: str) -> str:
+    """在 v1 的说明上替换与新流程冲突的段落；找不到原文就报错，避免两套规则混在一起。"""
+    a, b = system.index("新开仓订单类型偏好（仅针对"), system.index("CVD 背离自主判断参考")
+    system = system[:a] + V2_PROCESS + system[b:]
+    for old, new in (
+        ("3. tp1 的盈亏比会被程序锁在 1.0 到 1.5 之间，你不用自己卡。",
+         "3. tp1 的盈亏比不得低于 1.0，没有上限。程序不会移动你的止损，不达标就不下单。"),
+        ("  tp1 尽量往远挑，别贴着入场放近目标；在允许的盈亏比范围内优先选更远的结构位（盈亏比靠近上限而不是下限）。\n",
+         "  如果入场和 tp1 之间隔着主要支撑阻力，要把它算进胜率。\n"),
+        ("下面的资料和过去的例子都只是参考，不是规则。你可以不照做，按你自己对这段行情的判断来。",
+         "下面的资料是交易准则，过去的例子是参考。"),
+        ('{"action":"上面五选一"',
+         '{"structure":"大周期结构和关键位状态，一两句","long_case":"做多的理由和价位","short_case":"做空的理由和价位",'
+         '"p_long":0到1,"p_short":0到1,"action":"上面五选一"'),
+    ):
+        if old not in system:
+            raise ValueError(f"v2 提示词找不到原文：{old[:30]}")
+        system = system.replace(old, new)
+    return system
 
 
 # ---------- 阶段二：逐根 decide ----------
@@ -366,22 +441,25 @@ modify 时 entry 和 sl 必须填 0，只填要延伸的 tp1 或 tp2 的新价�
 
 def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
                         cards_text: str, min_tp1_pts: float = 0.0,
-                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
+                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
+                        framework: str = "v1", structure: str = "") -> tuple[str, str]:
     """每次把全部 seed 资料放进 system，让模型自己判周期。
     cycle 只用于选经验卡（卡仍按模型上一根报告的周期发）。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
-    system = (DECIDE_SYSTEM.replace("H1", high).replace("M15", base)
+    system = ((DECIDE_SYSTEM if framework != "v2" else _v2(DECIDE_SYSTEM)).replace("H1", high).replace("M15", base)
               .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed())
+              + "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + seed_text(framework))
     parts = []
     if min_tp1_pts > 0:
         # 程序已算好 TP1 最小点距，直接告诉 AI。
-        parts.append(f"【硬性要求】若下单，TP1 距入场至少 {min_tp1_pts:.2f} 点"
-                     f"（当前 ATR≈{atr:.2f}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
+        parts.append(f"【硬性要求】若下单，TP1 距入场至少 {fmt_price(min_tp1_pts)} 点"
+                     f"（当前 ATR≈{fmt_price(atr)}，={C.MIN_TP1_ATR:g} 个 ATR）。不够会被打回重挑。")
     if cards_text:
         parts.append("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。旧例贡献未知；各步净差不可相加，也不保证重现。】\n" + cards_text)
     m15_close = int(ctx["time"].iloc[-1]) + C.BASE_TF_SEC
     h1 = h1_text(m15_close, include_flow=include_flow)
+    if structure:
+        parts.append(_structure_part(high, structure, framework))
     if h1:
         parts.append(f"【大周期 {high}（已收盘，定大方向；0=最新已收盘的K线）】\n" + h1)
     parts.append("【当前持仓/挂单状态】\n" + state_text)
@@ -399,16 +477,16 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
 def state_to_text(state) -> str:
     if state.position is not None:
         p = state.position
-        text = (f"持仓: {p.side} 入场{p.entry:.2f} 止损{p.sl:.2f} "
-                f"tp1={p.tp1:.2f} tp2={p.tp2:.2f} "
+        text = (f"持仓: {p.side} 入场{fmt_price(p.entry)} 止损{fmt_price(p.sl)} "
+                f"tp1={fmt_price(p.tp1)} tp2={fmt_price(p.tp2)} "
                 f"{'(TP1已平半仓，止损锁定，只能延伸TP2)' if p.half_closed else '(止损锁定，只能延伸TP1或TP2)'}")
         if state.pending is not None and state.pending.side != p.side:
             o = state.pending
-            text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{o.entry:.2f}"
+            text += (f"\n已挂反向平仓单: {o.kind} {o.side} 触发价{fmt_price(o.entry)}"
                      "（触及即平仓结束本局，不开新仓；可 cancel 撤销或重下反向单改价）")
         return text
     if state.pending is not None:
         o = state.pending
-        return (f"挂单: {o.kind} {o.side} 入场{o.entry:.2f} 止损{o.sl:.2f} "
-                f"tp1={o.tp1:.2f} tp2={o.tp2:.2f}")
+        return (f"挂单: {o.kind} {o.side} 入场{fmt_price(o.entry)} 止损{fmt_price(o.sl)} "
+                f"tp1={fmt_price(o.tp1)} tp2={fmt_price(o.tp2)}")
     return "空仓，无挂单。"

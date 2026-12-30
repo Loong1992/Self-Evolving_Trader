@@ -3,6 +3,7 @@ def _chart_data(df, ep) -> dict:
     每根带绝对序号 bar_index，便于和 steps 对齐；时间仅存收盘秒级给对齐用（不展示日期）。"""
     import math
     from . import data as D, config as C
+    from .prompt import round_price
     i0 = ep.start_index
     lo = max(0, i0 - C.WARMUP_BARS)
     # 用最后一个带 bar_index 的 step 来定右边界，保证覆盖整局实际走到的最远 K 线
@@ -15,7 +16,7 @@ def _chart_data(df, ep) -> dict:
     hi = min(len(df), max_bi + 3)
     m15 = df.iloc[lo:hi]
     def pack(r, idx):
-        v = lambda x: (None if (x is None or (isinstance(x, float) and math.isnan(x))) else round(float(x), 3))
+        v = lambda x: (None if (x is None or (isinstance(x, float) and math.isnan(x))) else round_price(x))
         return {"i": int(idx), "t": int(r["time"]),
                 "o": v(r["open"]), "h": v(r["high"]), "l": v(r["low"]),
                 "c": v(r["close"]), "ema20": v(r.get("ema20"))}
@@ -25,10 +26,10 @@ def _chart_data(df, ep) -> dict:
     h1 = D.h1_closed_before(end_time, 200)
     start_t = int(m15.iloc[0]["time"])
     h1 = h1[h1["time"] >= start_t - 3600 * 10]
-    h1_bars = [{"t": int(r["time"]), "o": round(float(r["open"]), 3),
-                "h": round(float(r["high"]), 3), "l": round(float(r["low"]), 3),
-                "c": round(float(r["close"]), 3),
-                "ema20": (None if pd_isna(r.get("ema20")) else round(float(r["ema20"]), 3))}
+    h1_bars = [{"t": int(r["time"]), "o": round_price(r["open"]),
+                "h": round_price(r["high"]), "l": round_price(r["low"]),
+                "c": round_price(r["close"]),
+                "ema20": (None if pd_isna(r.get("ema20")) else round_price(r["ema20"]))}
                for _, r in h1.iterrows()]
     return {"m15": m15_bars, "h1": h1_bars, "start_index": int(i0),
             "warmup_len": int(i0 - lo)}

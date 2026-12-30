@@ -62,6 +62,10 @@ if manager is not None:
     def api_select_market(market_id: str):
         return manager.select(market_id)
 
+    @app.post('/api/method/{method}')
+    def api_set_method(method: str):
+        return manager.set_method(method)
+
     @app.delete('/api/markets/{market_id}')
     def api_remove_market(market_id: str):
         return manager.remove(market_id)

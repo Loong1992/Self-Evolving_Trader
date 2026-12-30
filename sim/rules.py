@@ -15,7 +15,7 @@ class RuleError(ValueError):
     pass
 
 
-def enforce(side: str, entry: float, sl: float, tp1: float, tp2: float):
+def enforce(side: str, entry: float, sl: float, tp1: float, tp2: float, *, lock_rr: bool = True):
     """校验并修正一单。返回修正后的 (sl, tp1, tp2)。非法方向/缺价会抛 RuleError。"""
     if side not in ("buy", "sell"):
         raise RuleError(f"side 必须 buy/sell，收到 {side!r}")
@@ -39,6 +39,12 @@ def enforce(side: str, entry: float, sl: float, tp1: float, tp2: float):
     if risk <= 0:
         raise RuleError("止损风险为 0")
     rr1 = reward / risk
+
+    if not lock_rr:
+        # 止损是结构位，不为凑盈亏比移动它；不划算就不做，划算不设上限。
+        if rr1 < RR_MIN * (1 - 1e-9):
+            raise RuleError(f"tp1 盈亏比 {rr1:.2f} 低于 {RR_MIN:g}")
+        return sl, tp1, tp2
 
     if rr1 < RR_MIN or rr1 > RR_MAX:
         # 目标盈亏比：越界就夹到最近的边界

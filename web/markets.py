@@ -20,6 +20,7 @@ _RULES = {'atr_mult': ('ATR_MULT', float, .1, 3.),
           'cards_per_side': ('CARDS_PER_SIDE', int, 1, 60)}
 _SHARED = {'orderflow': 'orderflow_on', 'heat_ai': 'heat_ai_on',
            'feishu_webhook_url': 'feishu_webhook_url'}
+METHODS = (C.FRAMEWORK, 'kk')   # 页面可切换查看的两套方案：主路、对比路
 
 
 def _key(source, symbol, interval):
@@ -85,6 +86,7 @@ class MarketManager:
         self.path = Path(settings_path)
         self.lock = threading.RLock()
         self.engines = {}
+        self.twins = {}       # 同一个监控 ID 的对比路（kk 框架）；未开启双方案时为空
         self.started = False
         first = not self.path.exists()
         if first:
@@ -110,16 +112,23 @@ class MarketManager:
                 raise ValueError('监控市场重复，请检查本地设置和存档')
             keys.add(key)
             self.engines[mid] = self._make(mid, key, paused=row.get('paused') is True)
+            if C.DUAL_METHOD_ENABLED:
+                self.twins[mid] = self._make(mid, key, paused=row.get('paused') is True, twin=True)
+        self.method = data.get('method') if self.twins and data.get('method') in METHODS else METHODS[0]
         self.active = data.get('active') if data.get('active') in self.engines else next(iter(self.engines))
         self.next_id = max(int(data.get('next_id', 1)), max(int(k[1:]) for k in self.engines) + 1)
         if first:
             self.engines['m1'].import_single_checkpoint()
         self._save()
 
-    def _make(self, mid, key, paused=False):
+    def _make(self, mid, key, paused=False, twin=False):
         source, symbol, interval = key
-        e = live.LiveEngine(symbol, interval, source=source, settings_path=None, instance_id=mid)
-        e.on_mt5_resolved = self._resolved
+        if twin:
+            e = live.LiveEngine(symbol, interval, source=source, settings_path=None, instance_id=mid + 'k',
+                                framework=METHODS[1], twin=True)
+        else:
+            e = live.LiveEngine(symbol, interval, source=source, settings_path=None, instance_id=mid)
+            e.on_mt5_resolved = self._resolved
         self._apply_shared(e)
         e.paused = paused
         return e
@@ -148,40 +157,57 @@ class MarketManager:
     def _save(self):
         rows = [dict(id=mid, paused=e.paused, **dict(zip(_FIELDS, _target(e))))
                 for mid, e in self.engines.items()]
-        live_checkpoint.write(self.path, dict(active=self.active, next_id=self.next_id,
+        live_checkpoint.write(self.path, dict(active=self.active, next_id=self.next_id, method=self.method,
                                               markets=rows, **self.shared))
 
     def start(self):
         with self.lock:
             if not self.started:
                 self.started = True
-                for e in self.engines.values():
+                for e in (*self.engines.values(), *self.twins.values()):
                     e.start()
 
     def stop(self):
         with self.lock:
             self.started = False
-            engines = list(self.engines.values())
+            engines = [*self.engines.values(), *self.twins.values()]
         for e in engines:
             e.stop()
 
+    def _view(self):
+        return self.twins if self.method == METHODS[1] else self.engines
+
     def selected(self):
         with self.lock:
-            return self.active, self.engines[self.active]
+            return self.active, self._view()[self.active]
 
     def read(self, method, *args):
         mid, engine = self.selected()
+        if method in ('heat_payload', 'get_config'):
+            engine = self.engines[mid]   # 盘口图和设置只在主路；对比路不采集盘口
         result = dict(getattr(engine, method)(*args), market_id=mid)
         if method in ('state', 'get_config'):
-            result['multi_market'] = True
+            result.update(multi_market=True, method=self.method, methods=list(METHODS) if self.twins else [])
         return result
 
     def stream_events(self):
         mid, engine = self.selected()
         for event in engine.stream_events():
-            if self.active != mid:
+            if self.selected() != (mid, engine):
                 break
             yield event
+
+    def set_method(self, method):
+        with self.lock:
+            if not self.twins or method not in METHODS:
+                return self.list_markets(ok=False, error='未开启双方案对比')
+            previous, self.method = self.method, method
+            try:
+                self._save()
+            except OSError:
+                self.method = previous
+                return self.list_markets(ok=False, error='监控设置未能存盘')
+            return self.list_markets(ok=True)
 
     def _occupied(self, exclude=None):
         keys = set()
@@ -194,9 +220,11 @@ class MarketManager:
     def list_markets(self, **status):
         with self.lock:
             markets = []
-            for mid, e in self.engines.items():
-                with e.lock:
-                    source, symbol, interval = _target(e)
+            view = self._view()
+            for mid, lead in self.engines.items():
+                e = view[mid]
+                with lead.lock, e.lock:
+                    source, symbol, interval = _target(lead)
                     switching = (source, symbol, interval) != _current(e)
                     state = {} if switching else e.state()
                     ai = state.get('ai') or {}
@@ -207,7 +235,8 @@ class MarketManager:
                                         task=ai.get('task', ''), phase=ai.get('phase', 'planning'),
                                         position=bool(state.get('position')), pending=bool(state.get('pending')),
                                         last_action=(state.get('last_decision') or {}).get('action', '')))
-            return dict(active=self.active, markets=markets, max_markets=MAX_MARKETS, **status)
+            return dict(active=self.active, markets=markets, max_markets=MAX_MARKETS, method=self.method,
+                        methods=list(METHODS) if self.twins else [], **status)
 
     def add(self, body):
         with self.lock:
@@ -246,9 +275,11 @@ class MarketManager:
                 return self.list_markets(ok=False, error=str(exc))
             new = {f'm{self.next_id + i}': self._make(f'm{self.next_id + i}', key)
                    for i, key in enumerate(additions)}
+            twins = {mid: self._make(mid, _current(e), twin=True) for mid, e in new.items()} if self.twins else {}
             if new:
                 previous = self.active
                 self.engines.update(new)
+                self.twins.update(twins)
                 self.active = next(iter(new))
                 self.next_id += len(new)
                 try:
@@ -256,10 +287,11 @@ class MarketManager:
                 except OSError:
                     for mid in new:
                         del self.engines[mid]
+                        self.twins.pop(mid, None)
                     self.active, self.next_id = previous, self.next_id - len(new)
                     return self.list_markets(ok=False, error='监控设置未能存盘')
                 if self.started:
-                    for e in new.values():
+                    for e in (*new.values(), *twins.values()):
                         e.start()
             return self.list_markets(ok=True, added=len(new), skipped=len(symbols)*len(intervals)-len(new))
 
@@ -279,17 +311,18 @@ class MarketManager:
         with self.lock:
             if mid not in self.engines or len(self.engines) == 1:
                 return self.list_markets(ok=False, error='市场不存在或只剩最后一个市场')
-            previous, engines = self.active, self.engines.copy()
+            previous, engines, twins = self.active, self.engines.copy(), self.twins.copy()
             ids = list(engines)
-            removed = self.engines.pop(mid)
+            removed = [self.engines.pop(mid), *filter(None, [self.twins.pop(mid, None)])]
             if self.active == mid:
                 self.active = ids[(ids.index(mid) + 1) % len(ids)]
             try:
                 self._save()
             except OSError:
-                self.active, self.engines = previous, engines
+                self.active, self.engines, self.twins = previous, engines, twins
                 return self.list_markets(ok=False, error='监控设置未能存盘')
-        removed.stop()
+        for e in removed:
+            e.stop()
         return self.list_markets(ok=True)
 
     def toggle(self, expected=None):
@@ -303,6 +336,8 @@ class MarketManager:
             except OSError:
                 e.toggle_pause()
                 return {'ok': False, 'error': '监控设置未能存盘'}
+            if self.active in self.twins:
+                self.twins[self.active].paused = paused   # 两套方案同停同跑，对比才公平
             return {'ok': True, 'paused': paused, 'market_id': self.active}
 
     def set_config(self, body, expected=None, *, switch_only=False):
@@ -350,9 +385,15 @@ class MarketManager:
                         setattr(C, attr, self.shared[key])
                     self._apply_shared(e)
                     return result
-            for engine in self.engines.values():
+            twin = self.twins.get(self.active)
+            if twin is not None and e.switch_req:
+                # 对比路跟着主路换市场；品种已由主路校验过。
+                twin.request_switch(*(e.switch_req[k] for k in ('symbol', 'interval', 'source')),
+                                    analyze_now=e.switch_req['analyze_now'], save_on_change=False)
+            for engine in (*self.engines.values(), *self.twins.values()):
                 self._apply_shared(engine)
             if switch_only:
                 return {'ok': True, 'pending': True}
-            result['config'].update(multi_market=True, market_id=self.active)
+            result['config'].update(multi_market=True, market_id=self.active, method=self.method,
+                                    methods=list(METHODS) if self.twins else [])
             return result

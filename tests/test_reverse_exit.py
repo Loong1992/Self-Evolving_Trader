@@ -11,7 +11,7 @@ from sim import engine as E, prompt as P
 from web import live, markets
 
 
-def replay(actions, bars, costs=None):
+def replay(actions, bars, costs=None, before=(99, 100, 98, 99)):
     decisions = iter(actions)
 
     class Trader:
@@ -21,7 +21,7 @@ def replay(actions, bars, costs=None):
         def decide(self, _, state):
             return next(decisions, E.BarDecision('hold'))
 
-    df = pd.DataFrame([(99, 100, 98, 99)] * 2 + bars,
+    df = pd.DataFrame([before] * 2 + bars,
                       columns=['open', 'high', 'low', 'close'])
     df['time'] = df.index * 900
     df['atr'] = 1.0
@@ -156,6 +156,7 @@ class ReverseExitTests(unittest.TestCase):
                 (100, 101, 99, 100.5),
                 (100.5, 102.5, 100, 102),
             ],
+            before=(101, 102, 100, 101),
         )
         self.assertEqual(runner.ep.outcome, '反向平仓')
         self.assertEqual(runner.ep.steps[-1]['extra']['exit'], 102.0)
@@ -170,6 +171,7 @@ class ReverseExitTests(unittest.TestCase):
                 (100, 100.5, 98.5, 99),
                 (99, 99.5, 96.5, 97),
             ],
+            before=(101, 102, 100, 101),
         )
         self.assertEqual(runner2.ep.outcome, '反向平仓')
         self.assertEqual(runner2.ep.steps[-1]['extra']['exit'], 97.0)

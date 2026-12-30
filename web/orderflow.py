@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from microstructure import options as opt
+from microstructure.ratelimit import FUTURES as GATE, Blocked
 from microstructure.symbols import resolve
 
 BASE = 'https://fapi.binance.com'
@@ -28,10 +29,14 @@ def _period(interval):
 
 def _get(path, _base=BASE, **params):
     try:
+        if _base == BASE:
+            GATE.check()
         response = _client.get(_base + path, params=params)
+        if _base == BASE:
+            GATE.record(response.status_code, response.headers, response.text if response.status_code != 200 else '')
         if response.status_code == 200:
             return response.json()
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, Blocked):
         pass
     return None
 

@@ -1,14 +1,15 @@
 """AI 决策器：做 plan 和逐根 decide。
 
 卡片来源通过 card_provider 注入（可为 None）：
-  card_provider(cycle, around_time) -> str  返回拼好的经验卡文本。
+  card_provider(cycle 或周期列表, around_time) -> str  返回拼好的经验卡文本。
 """
 from __future__ import annotations
 import logging
 import inspect
 import math
 import pandas as pd
-from . import llm, prompt as P, config as C
+from . import llm, prompt as P, config as C, data as D, structure as S
+from .prompt import fmt_price
 from .engine import ZonePlan, BarDecision, EpisodeState
 
 
@@ -17,7 +18,9 @@ _LOG = logging.getLogger(__name__)
 
 class AIDecider:
     def __init__(self, card_provider=None, around_time: int | None = None,
-                 max_tokens_plan=None, max_tokens_decide=None, temperature=0.3):
+                 max_tokens_plan=None, max_tokens_decide=None, temperature=0.3,
+                 framework: str | None = None):
+        self.framework = framework or C.FRAMEWORK
         self.card_provider = card_provider
         self.around_time = around_time
         self.mtp = max_tokens_plan
@@ -103,6 +106,13 @@ class AIDecider:
         except Exception:
             return True
 
+    def _structure(self, frame):
+        """v2 的结构事实；数据不足时为 None，提示词里不出现这一段。"""
+        if self.framework == "v1" or "time" not in frame.columns:
+            return None
+        close = int(frame["time"].iloc[-1]) + C.BASE_TF_SEC
+        return S.analyze(D.h1_closed_before(close, C.H1_CONTEXT_BARS), C.HIGH_TF_SEC, frame)
+
     def plan(self, warmup: pd.DataFrame) -> ZonePlan:
         self._observe(warmup)
         atr = float(warmup["atr"].iloc[-1])
@@ -112,6 +122,9 @@ class AIDecider:
         plan_kw = {"min_gap": min_width, "atr": atr, "extra": self._extra("plan")}
         if "include_flow" in inspect.signature(P.build_plan_prompt).parameters:
             plan_kw["include_flow"] = inc_flow
+        if self.framework != "v1":
+            struct = self._structure(warmup)
+            plan_kw.update(framework=self.framework, structure=struct.text if struct else "")
         system, user = P.build_plan_prompt(warmup, **plan_kw)       # 辅助数据放在最新K线之前
 
         self._begin_turn("plan", system, user)
@@ -144,9 +157,9 @@ class AIDecider:
                     break
                 width_pts = upper - lower
                 extra_user = (extra_user +
-                    f"\n\n【重画区间】你上次给的区间只有 {width_pts:.2f} 点宽"
-                    f"（阻力 {upper:.2f} - 支撑 {lower:.2f}），太窄。规则要求支撑与阻力的距离"
-                    f"至少 {min_width:.2f} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}），"
+                    f"\n\n【重画区间】你上次给的区间只有 {fmt_price(width_pts)} 点宽"
+                    f"（阻力 {fmt_price(upper)} - 支撑 {fmt_price(lower)}），太窄。规则要求支撑与阻力的距离"
+                    f"至少 {fmt_price(min_width)} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{fmt_price(atr)}），"
                     f"否则 TP1 放到对侧也到不了最小盈利。请重新给出更宽的支撑阻力；"
                     f"若这段确实没有足够宽的结构，就判为铁丝网、给 skip 跳过。只输出 JSON。")
                 d2, raw2 = self._ask_json(system, extra_user, self.mtp, "plan")
@@ -162,8 +175,8 @@ class AIDecider:
             if skip == 0 and (upper - lower) < min_width:
                 skip = C.SKIP_MIN
                 d = dict(d)
-                d["reason"] = (f"区间仅 {upper - lower:.2f} 点宽，"
-                               f"不足 {min_width:.2f} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
+                d["reason"] = (f"区间仅 {fmt_price(upper - lower)} 点宽，"
+                               f"不足 {fmt_price(min_width)} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
 
         self.last_cycle = cycle
         self._end_turn()
@@ -177,10 +190,14 @@ class AIDecider:
         mode = 'manage' if state.position is not None else 'decide'
         cards_text = ""
         if self.card_provider is not None:
+            # 开仓卡按 AI 下单那根新报的周期存档，而开仓常发生在周期刚从震荡改判为趋势的那一根。
+            # 空仓时只按上一根的周期取卡会漏掉这些例子，所以把趋势周期的卡一起发。
+            card_cycle = cycle if state.position is not None else [
+                cycle, *(c for c in C.CYCLES if c not in (cycle, "震荡区间"))]
             kwargs = {}
             if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
                 kwargs['market_context'] = self.market_context
-            cards_text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+            cards_text = self.card_provider(card_cycle, self.around_time, **kwargs) or ""
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
         atr = 0.0
@@ -194,6 +211,9 @@ class AIDecider:
         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": self._extra(mode)}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
             dec_kw["include_flow"] = inc_flow
+        struct = self._structure(ctx)
+        if self.framework != "v1":
+            dec_kw.update(framework=self.framework, structure=struct.text if struct else "")
         system, user = P.build_decide_prompt(ctx, state_text, cycle, cards_text, **dec_kw)
         if self.market_context:
             user = '在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；没有影响写 none。\n' + user
@@ -213,14 +233,17 @@ class AIDecider:
                 if tp1_pts >= min_tp1_pts:
                     break
                 extra_user = (extra_user +
-                    f"\n\n【重挑 TP1】你上次给的 TP1={tp1}，离入场只有 {tp1_pts:.2f} 点，"
-                    f"不够。规则要求 TP1 距入场至少 {min_tp1_pts:.2f} 点"
-                    f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}）。"
+                    f"\n\n【重挑 TP1】你上次给的 TP1={tp1}，离入场只有 {fmt_price(tp1_pts)} 点，"
+                    f"不够。规则要求 TP1 距入场至少 {fmt_price(min_tp1_pts)} 点"
+                    f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{fmt_price(atr)}）。"
                     f"请把 TP1 放到更远的结构目标重做这次决策，其它字段照常，只输出 JSON。")
                 d2, raw2 = self._ask_json(system, extra_user, self.mtd, phase)
                 if d2 is None:
                     break
                 d, raw = d2, raw2
+
+        if self.framework != "v1" and d is not None and state.position is None:
+            d, raw, extra_user = self._challenge(d, raw, struct, system, extra_user, phase)
 
         self.last_trace.update(user=extra_user, raw_output=raw)
         self._end_turn()
@@ -245,8 +268,31 @@ class AIDecider:
             cycle=norm_cycle,
             upper=_f(d.get("upper")),
             lower=_f(d.get("lower")),
-            reason=str(d.get("reason", "")),
+            reason=str(d.get("reason", "")) if self.framework != "v2" else _thesis(d),
+            framework=self.framework,
         )
+
+    def _challenge(self, d, raw, struct, system, user, phase):
+        """开仓单先由程序核对一次；有问题就让模型重新论证，只问一次。
+        自报胜率算不出正期望、或盈亏比低于 1 的单不下；缺结构依据的单由模型看过反对理由后决定。"""
+        for attempt in range(2):
+            if d.get("action") not in ("place_stop", "place_limit"):
+                return d, raw, user
+            hard, soft = _order_problems(d, struct, self.framework)
+            if attempt or not (hard or soft):
+                break
+            user += ("\n\n【程序核对】你刚才的单子：" + _order_line(d) + "\n问题：" + "；".join(hard + soft)
+                     + "。\n请重新比较多空两边再决定。可以改成 hold、换方向或换价位；"
+                     + ("大框架由程序决定，坚持原单会被拒绝。只输出 JSON。" if self.framework == "kk" else
+                        "如果仍坚持，reason 里必须直接回应上面每一个问题。只输出 JSON。"))
+            d2, raw2 = self._ask_json(system, user, self.mtd, phase)
+            if d2 is None:
+                hard = hard or ["模型没有完成重新论证"]
+                break
+            d, raw = d2, raw2
+        if hard:
+            d = dict(d, action="hold", reason="程序核对未通过，不下单（" + "；".join(hard) + "）。" + str(d.get("reason", "")))
+        return d, raw, user
 
     def _ask_json(self, system, user, max_tokens, phase):
         """调一次模型，取 JSON；偶发空输出重试一次。返回 (dict|None, 原始文本)。"""
@@ -292,6 +338,43 @@ def _parse_plan_json(text: str) -> dict:
         if isinstance(value, bool) or not math.isfinite(price) or price <= 0:
             raise ValueError("开局区间缺少有效价位")
     return data
+
+
+def _order_line(d: dict) -> str:
+    return f"{d.get('action')} {d.get('side')} 入场{d.get('entry')} 止损{d.get('sl')} tp1={d.get('tp1')}"
+
+
+def _order_problems(d: dict, struct, framework: str = "v2") -> tuple[list[str], list[str]]:
+    """返回 (必须解决的, 需要模型回应的)。"""
+    side, entry, sl, tp1 = d.get("side"), _f(d.get("entry")), _f(d.get("sl")), _f(d.get("tp1"))
+    if side not in ("buy", "sell") or not (entry and sl and tp1) or entry == sl:
+        return ["方向或价位不完整"], []
+    if framework == "kk":
+        # 大框架是硬约束：逆结构的单不下，模型坚持也不行。其余规则和 v1 一样。
+        problem = S.entry_problem(struct, side, d["action"][6:], entry)
+        return ([problem] if problem else []), []
+    hard = []
+    rr = (tp1 - entry) / (entry - sl)          # 多空通用：方向写反时为负
+    if rr < 1 - 1e-9:
+        hard.append(f"tp1 盈亏比只有 {rr:.2f}，不到 1")
+    mine, other = (_f(d.get(k)) for k in (("p_long", "p_short") if side == "buy" else ("p_short", "p_long")))
+    if not 0 < mine < 1:
+        hard.append("没有给出这一边的胜率")
+    elif rr > 0 and mine * rr <= 1 - mine:
+        hard.append(f"按你自己给的胜率 {mine:.0%} 和盈亏比 {rr:.2f}，期望不是正的")
+    elif other > mine:
+        hard.append("你给另一边的胜率更高")
+    problem = S.entry_problem(struct, side, d["action"][6:], entry)
+    return hard, [problem] if problem else []
+
+
+def _thesis(d: dict) -> str:
+    """把结构、多空理由和胜率一起存进理由，复盘和经验卡都看得到。"""
+    parts = [("结构", d.get("structure")), ("做多", d.get("long_case")), ("做空", d.get("short_case"))]
+    text = "\n".join(f"{k}：{v}" for k, v in parts if v)
+    if d.get("p_long") is not None or d.get("p_short") is not None:
+        text += f"\n胜率：多 {_f(d.get('p_long')):.0%} / 空 {_f(d.get('p_short')):.0%}"
+    return (text + "\n决定：" if text else "") + str(d.get("reason", ""))
 
 
 def _f(v):

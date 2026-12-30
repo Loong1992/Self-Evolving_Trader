@@ -22,6 +22,7 @@ import pandas as pd
 
 from sim import config as C, data as D, cards as CARDS, labels as LAB
 from sim import llm as LLM
+from sim.prompt import round_price
 from web import orderflow as OF
 from sim.engine import EpisodeRunner
 from sim.ai_decider import AIDecider
@@ -38,7 +39,7 @@ LIVE_EP_DIR = ROOT / "episodes_live"
 LIVE_CARDS_DIR = ROOT / "knowledge" / "cards_live"
 BOOT_M15 = 600
 BOOT_H1 = 300
-POLL_SEC = 1.5
+POLL_SEC = 5      # 1 小时 K 线不需要更快；每次轮询都占币安的请求额度
 MAX_CATCHUP = 8          # 较长积压仅补算已有订单，不追发过期信号
 
 
@@ -222,13 +223,20 @@ def saved_market(path: Path | None = SETTINGS_FILE) -> tuple[str, str, str]:
 class LiveEngine:
     # 周期标签和高周期行情提供器仍由 sim 进程共享，锁顺序：context → market → lock。
     _context_lock = threading.RLock()
+    framework = C.FRAMEWORK   # 未经 __init__ 构造的测试引擎沿用默认值
+    twin = False
 
     def __init__(self, symbol: str | None = None, interval: str = "15m",
                  settings_path: Path | None = SETTINGS_FILE, heat_cache: Path | None = HEAT.CACHE_FILE,
-                 *, source: str = DEFAULT_SOURCE, instance_id: str | None = None):
-        if instance_id is not None and not re.fullmatch(r'm[1-9][0-9]*', instance_id):
+                 *, source: str = DEFAULT_SOURCE, instance_id: str | None = None,
+                 framework: str | None = None, twin: bool = False):
+        if instance_id is not None and not re.fullmatch(r'm[1-9][0-9]*k?', instance_id):
             raise ValueError('无效监控编号')
         self.instance_id = instance_id or 'default'
+        self.framework = framework or C.FRAMEWORK
+        # 对比路：和主路同一个市场、同一份经验卡和盘口快照，只换决策框架。
+        # 不采集盘口、不写经验卡、不发通知，避免重复占用网络和污染主路。
+        self.twin = twin
         self.on_mt5_resolved = None
         self._stop_event = threading.Event()
         self._threads = []
@@ -265,8 +273,9 @@ class LiveEngine:
         if instance_id and heat_cache:
             heat_cache = heat_cache.with_name(f'{prefix}_cache.jsonl')
         spot_cache = heat_cache.with_name(f'{prefix}_spot_cache.jsonl') if heat_cache else None
-        self._heat_feeds = {"binance": HEAT.HeatFeed(cache_path=heat_cache),
-                            DEFAULT_SOURCE: HEAT.HeatFeed(cache_path=spot_cache, feed=SPOT)}
+        self._heat_feeds = {} if twin else {
+            "binance": HEAT.HeatFeed(cache_path=heat_cache),
+            DEFAULT_SOURCE: HEAT.HeatFeed(cache_path=spot_cache, feed=SPOT)}
         self.history: list[dict] = []          # 已结束的实盘局（新的在后）
         self.pending_labels: list[str] = []
         self.started = False
@@ -320,6 +329,8 @@ class LiveEngine:
                 self._activate_context()
             for name, target in [('live-poll', self._poll_loop), ('market-snapshots', self._capture_loop),
                                  ('live-ai', self._worker_loop)]:
+                if self.twin and target == self._capture_loop:
+                    continue
                 thread = threading.Thread(target=target, name=f'{name}-{self.instance_id}', daemon=True)
                 self._threads.append(thread)
                 thread.start()
@@ -765,7 +776,7 @@ class LiveEngine:
         if getattr(self, '_stop_event', None) and self._stop_event.is_set():
             return
         url = self.feishu_webhook_url
-        if url and messages:
+        if url and messages and not self.twin:
             threading.Thread(target=_send_feishu_batch, name=name, daemon=True,
                              args=(url, list(messages))).start()
 
@@ -1044,7 +1055,8 @@ class LiveEngine:
 
         self.ai = AIDecider(card_provider=scoped_cards,
                             around_time=int(df["time"].iloc[last_idx]),
-                            max_tokens_plan=None, max_tokens_decide=None)
+                            max_tokens_plan=None, max_tokens_decide=None,
+                            framework=self.framework)
         self.ai.stream_open = self._open_stream      # 一根K线决策开始时开一段
         self.ai.stream_factory = self._make_sink     # 每次调用模型写入当前段，重试并进来
         self.ai.stream_end = self._flush_stream
@@ -1298,14 +1310,16 @@ class LiveEngine:
         d["symbol"] = self.symbol
         d["meta"] = {"model": "ai", "calls": self.ai.usage["calls"] if self.ai else 0,
                      "prompt_tokens": self.ai.usage["prompt"] if self.ai else 0,
-                     "source": f"{self.source}_live", "symbol": self.symbol, "interval": self.interval}
+                     "source": f"{self.source}_live", "symbol": self.symbol, "interval": self.interval,
+                     "framework": self.framework}
         try:
             d["meta"]["chart"] = _chart_data(df, ep)
         except Exception:
             pass
         path = LIVE_EP_DIR / f"{ep.episode_id}.json"
         checkpoint.write(path, d)
-        if ep.result_R is not None or any((s.get('extra') or {}).get('counterfactual') for s in ep.steps):
+        if not self.twin and (ep.result_R is not None or any(
+                (s.get('extra') or {}).get('counterfactual') for s in ep.steps)):
             try:
                 new_cards = CARDS.extract_cards_from_episode(d, df)
                 for c in new_cards:
@@ -1517,7 +1531,7 @@ class LiveEngine:
             def pack(df):
                 buys = df["taker_buy_volume"] if "taker_buy_volume" in df.columns else [None] * len(df)
                 return [{"time": int(t), "open": o, "high": hi, "low": lo, "close": c,
-                         "ema20": None if pd.isna(e) else round(float(e), 3),
+                         "ema20": None if pd.isna(e) else round_price(e),
                          "vol": 0.0 if pd.isna(v) else float(v),
                          "delta": _delta_of(v, b)}
                         for t, o, hi, lo, c, e, v, b in zip(df["time"], df["open"], df["high"],
