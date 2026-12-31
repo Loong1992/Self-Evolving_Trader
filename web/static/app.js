@@ -586,22 +586,17 @@
       if (confirm(`确定移除 ${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}？\n${risk}移除后将停止监控该市场。`)) changeMarkets(path, 'DELETE');
     } else if (m.id !== activeId && e.target.closest('.watch-pick')) changeMarkets(path + '/select', 'POST');
   };
-  /* 市场卡片转盘：拖动、甩动、滚轮都走 panCards；藏住的宽度够一张卡时首尾相接循环。
-     只挪动真实节点，不克隆，renderMarkets 仍按 data-id 找卡片。 */
+  /* 市场卡片条：拖动、甩动、滚轮都走 panCards，滑到首尾就停，不循环。 */
   let panRest = 0, spinFrame = 0, cardDrag = null, swallowClick = false;
   function panCards(dx) {
     const list = $('marketList'), max = list.scrollWidth - list.clientWidth;
-    if (max <= 0 || list.children.length < 2) return false;
+    if (max <= 0) return false;
     panRest += dx;
     const whole = Math.trunc(panRest);   // scrollLeft 会取整，零头留到下一帧
     panRest -= whole;
-    const step = list.children[1].offsetLeft - list.children[0].offsetLeft;
-    let x = list.scrollLeft + whole;
-    const loops = max >= step;
-    while (loops && x > max) { list.append(list.firstElementChild); x -= step; }
-    while (loops && x < 0) { list.prepend(list.lastElementChild); x += step; }
-    list.scrollLeft = x;
-    return loops || (x > 0 && x < max);
+    const x = list.scrollLeft + whole;
+    list.scrollLeft = x;   // 浏览器会自动夹在 0 到 max 之间
+    return x > 0 && x < max;
   }
   function stopSpin() { cancelAnimationFrame(spinFrame); spinFrame = 0; panRest = 0; }
   function spinCards(speed) {   // speed：px/ms
